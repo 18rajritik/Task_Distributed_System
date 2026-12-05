@@ -1,0 +1,181 @@
+x-worker-env: &worker-env
+  APP_ENV: ${APP_ENV:-development}
+  INTERNAL_API_KEY: ${INTERNAL_API_KEY:-replace-with-local-secret}
+  MONGO_URI: ${MONGO_URI:-mongodb://mongo:27017}
+  MONGO_DB_NAME: ${MONGO_DB_NAME:-taskgrid}
+  HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-5}
+  MONITORING_INTERVAL_SECONDS: ${MONITORING_INTERVAL_SECONDS:-5}
+  WORKER_REGISTRY_URL: ${WORKER_REGISTRY_URL:-http://api:8000}
+  WORKER_TIMEOUT_SECONDS: ${WORKER_TIMEOUT_SECONDS:-15}
+  TASK_LEASE_SECONDS: ${TASK_LEASE_SECONDS:-60}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
+  CELERY_QUEUES: "${WORKER1_QUEUE:-worker1},${WORKER2_QUEUE:-worker2},${WORKER3_QUEUE:-worker3}"
+  CELERY_SOFT_TIME_LIMIT: ${CELERY_SOFT_TIME_LIMIT:-30}
+  CELERY_TIME_LIMIT: ${CELERY_TIME_LIMIT:-45}
+  CELERY_VISIBILITY_TIMEOUT: ${CELERY_VISIBILITY_TIMEOUT:-120}
+  CELERY_RESULT_EXPIRES: ${CELERY_RESULT_EXPIRES:-3600}
+  CELERY_BROKER_MAX_RETRIES: ${CELERY_BROKER_MAX_RETRIES:-10}
+
+x-worker: &worker
+  build:
+    context: ./backend
+  image: taskgrid-backend:local
+  init: true
+  command: [python, -m, backend.workers.run]
+  depends_on:
+    redis:
+      condition: service_healthy
+    backend:
+      condition: service_healthy
+  networks: [taskgrid]
+  restart: unless-stopped
+  cpus: ${WORKER_CPUS:-1.0}
+  mem_limit: ${WORKER_MEMORY:-512m}
+  stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-60s}
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - 'python -m celery -A backend.workers.celery_app:app inspect --timeout=3 --destination="$${WORKER_ID}@$$(hostname)" ping'
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 20s
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    command:
+      - sh
+      - -ec
+      - |
+        set -- --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+        if [ -n "$${REDIS_PASSWORD}" ]; then
+          set -- "$$@" --requirepass "$${REDIS_PASSWORD}"
+        fi
+        exec docker-entrypoint.sh redis-server "$$@"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes:
+      - redis-data:/data
+    networks: [taskgrid]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD-SHELL, 'if [ -n "$${REDIS_PASSWORD}" ]; then export REDISCLI_AUTH="$${REDIS_PASSWORD}"; fi; redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mongo:
+    image: mongo:7.0
+    volumes:
+      - mongo-data:/data/db
+    networks: [taskgrid]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "quit(db.adminCommand({ping: 1}).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  backend:
+    build:
+      context: ./backend
+    image: taskgrid-backend:local
+    environment:
+      <<: *worker-env
+      MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-100}
+      MAX_TASK_RETRIES: ${MAX_TASK_RETRIES:-3}
+      WEBSOCKET_AUTH_TOKEN: ${WEBSOCKET_AUTH_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    networks:
+      taskgrid:
+        aliases: [api]
+    cpus: ${BACKEND_CPUS:-1.0}
+    mem_limit: ${BACKEND_MEMORY:-512m}
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  scheduler:
+    build:
+      context: ./backend
+    image: taskgrid-backend:local
+    init: true
+    command: [python, -m, backend.scheduler.engine]
+    environment:
+      <<: *worker-env
+      SCHEDULER_INTERVAL_SECONDS: ${SCHEDULER_INTERVAL_SECONDS:-1}
+      DEFAULT_WORKER_SELECTION: ${DEFAULT_WORKER_SELECTION:-round_robin}
+      DEFAULT_TASK_ORDER: ${DEFAULT_TASK_ORDER:-fifo}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    networks: [taskgrid]
+    restart: unless-stopped
+    cpus: ${SCHEDULER_CPUS:-1.0}
+    mem_limit: ${SCHEDULER_MEMORY:-512m}
+    stop_grace_period: ${SCHEDULER_STOP_GRACE_PERIOD:-60s}
+
+  worker1:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: ${WORKER1_ID:-worker1}
+      WORKER_QUEUE: ${WORKER1_QUEUE:-worker1}
+      WORKER_CONCURRENCY: ${WORKER1_CONCURRENCY:-${WORKER_CONCURRENCY:-1}}
+
+  worker2:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: ${WORKER2_ID:-worker2}
+      WORKER_QUEUE: ${WORKER2_QUEUE:-worker2}
+      WORKER_CONCURRENCY: ${WORKER2_CONCURRENCY:-${WORKER_CONCURRENCY:-1}}
+
+  worker3:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: ${WORKER3_ID:-worker3}
+      WORKER_QUEUE: ${WORKER3_QUEUE:-worker3}
+      WORKER_CONCURRENCY: ${WORKER3_CONCURRENCY:-${WORKER_CONCURRENCY:-1}}
+
+  worker4:
+    <<: *worker
+    profiles: [extra-workers]
+    environment:
+      <<: *worker-env
+      WORKER_ID: ${WORKER4_ID:-worker4}
+      WORKER_QUEUE: ${WORKER4_QUEUE:-worker4}
+      WORKER_CONCURRENCY: ${WORKER4_CONCURRENCY:-${WORKER_CONCURRENCY:-1}}
+
+  worker5:
+    <<: *worker
+    profiles: [extra-workers]
+    environment:
+      <<: *worker-env
+      WORKER_ID: ${WORKER5_ID:-worker5}
+      WORKER_QUEUE: ${WORKER5_QUEUE:-worker5}
+      WORKER_CONCURRENCY: ${WORKER5_CONCURRENCY:-${WORKER_CONCURRENCY:-1}}
+
+networks:
+  taskgrid:
+    driver: bridge
+
+volumes:
+  redis-data:
+  mongo-data:

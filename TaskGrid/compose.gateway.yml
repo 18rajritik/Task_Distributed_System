@@ -1,0 +1,23 @@
+# Optional central-host override. Put your HTTPS gateway on the Windows host.
+x-central-ca: &central-ca
+  volumes:
+    - type: bind
+      source: ${TASKGRID_CA_DIR:-./certs}
+      target: /run/taskgrid-certs
+      read_only: true
+
+services:
+  backend:
+    <<: *central-ca
+  scheduler:
+    <<: *central-ca
+  worker1:
+    <<: *central-ca
+  worker2:
+    <<: *central-ca
+  worker3:
+    <<: *central-ca
+  worker4:
+    <<: *central-ca
+  worker5:
+    <<: *central-ca

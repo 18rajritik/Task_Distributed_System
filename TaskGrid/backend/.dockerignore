@@ -1,0 +1,18 @@
+# Allow only backend Python source and its dependency manifest.
+**
+!requirements.txt
+!*.py
+!api/
+!api/*.py
+!models/
+!models/*.py
+!repositories/
+!repositories/*.py
+!scheduler/
+!scheduler/*.py
+!services/
+!services/*.py
+!utils/
+!utils/*.py
+!workers/
+!workers/*.py
