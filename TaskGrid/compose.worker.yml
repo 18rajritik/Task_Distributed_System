@@ -1,0 +1,21 @@
+# Start one explicitly identified remote worker per Compose project.
+services:
+  worker:
+    build:
+      context: ./backend
+    image: taskgrid-backend:local
+    init: true
+    command: [python, -m, backend.workers.run]
+    env_file:
+      - ${TASKGRID_WORKER_ENV_FILE:-.env.worker}
+    environment:
+      WORKER_REMOTE: "true"
+    volumes:
+      - type: bind
+        source: ${TASKGRID_CA_DIR:-./certs}
+        target: /run/taskgrid-certs
+        read_only: true
+    cpus: ${WORKER_CPUS:-1.0}
+    mem_limit: ${WORKER_MEMORY:-512m}
+    restart: unless-stopped
+    stop_grace_period: 60s

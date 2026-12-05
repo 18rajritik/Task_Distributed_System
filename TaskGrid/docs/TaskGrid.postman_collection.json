@@ -1,0 +1,374 @@
+{
+  "info": {
+    "name": "TaskGrid Management REST API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Set baseUrl and, for internal commands, internalApiKey. Example worker commands should use a dedicated test worker and queue."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "internalApiKey",
+      "value": ""
+    },
+    {
+      "key": "taskId",
+      "value": ""
+    },
+    {
+      "key": "failedTaskId",
+      "value": ""
+    },
+    {
+      "key": "batchId",
+      "value": ""
+    },
+    {
+      "key": "singleRequestKey",
+      "value": ""
+    },
+    {
+      "key": "batchRequestKey",
+      "value": ""
+    },
+    {
+      "key": "workerId",
+      "value": "postman-worker"
+    },
+    {
+      "key": "workerQueue",
+      "value": "postman-worker"
+    },
+    {
+      "key": "workerInstanceId",
+      "value": ""
+    },
+    {
+      "key": "workerStartedAt",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Tasks",
+      "item": [
+        {
+          "name": "Submit prime task",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{singleRequestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"task_type\": \"prime_calculation\",\n  \"priority\": 5,\n  \"payload\": {\n    \"limit\": 100000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('singleRequestKey')) pm.collectionVariables.set('singleRequestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201 || pm.response.code === 200) pm.collectionVariables.set('taskId', pm.response.json().task_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Submit batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{batchRequestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks/batch",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tasks\": [\n    {\n      \"task_type\": \"fibonacci\",\n      \"payload\": {\n        \"n\": 40\n      }\n    },\n    {\n      \"task_type\": \"array_sort\",\n      \"payload\": {\n        \"values\": [\n          10,\n          5,\n          -1\n        ]\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('batchRequestKey')) pm.collectionVariables.set('batchRequestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201 || pm.response.code === 200) pm.collectionVariables.set('batchId', pm.response.json().batch_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/tasks?limit=20&status=pending&task_type=prime_count&priority=5"
+          }
+        },
+        {
+          "name": "List batch tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/tasks?limit=20&batch_id={{batchId}}"
+          }
+        },
+        {
+          "name": "Task detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}"
+          }
+        },
+        {
+          "name": "Retry a failed task",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/tasks/{{failedTaskId}}/retry"
+          }
+        },
+        {
+          "name": "Cancel a task",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}/cancel"
+          }
+        },
+        {
+          "name": "Task history",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}/logs?limit=20"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Workers",
+      "item": [
+        {
+          "name": "Register a test worker",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{internalApiKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/workers/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"{{workerId}}\",\n  \"instance_id\": \"{{workerInstanceId}}\",\n  \"hostname\": \"postman-test-host\",\n  \"queue_name\": \"{{workerQueue}}\",\n  \"concurrency\": 1,\n  \"supported_task_types\": [\n    \"prime_count\",\n    \"fibonacci\"\n  ],\n  \"started_at\": \"{{workerStartedAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('workerInstanceId')) pm.collectionVariables.set('workerInstanceId', pm.variables.replaceIn('{{$guid}}'));",
+                  "if (!pm.collectionVariables.get('workerStartedAt')) pm.collectionVariables.set('workerStartedAt', new Date().toISOString());"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send heartbeat",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{internalApiKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/workers/heartbeat",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"{{workerId}}\",\n  \"instance_id\": \"{{workerInstanceId}}\",\n  \"active_tasks\": 0,\n  \"queued_tasks\": 0,\n  \"completed_tasks\": 0,\n  \"failed_tasks\": 0,\n  \"uptime_seconds\": 5,\n  \"active_attempts\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List workers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/workers?limit=20"
+          }
+        },
+        {
+          "name": "Worker details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/workers/{{workerId}}"
+          }
+        },
+        {
+          "name": "Assigned tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/workers/{{workerId}}/tasks?limit=20"
+          }
+        },
+        {
+          "name": "Drain an instance",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{internalApiKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/workers/{{workerId}}/drain",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"instance_id\": \"{{workerInstanceId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Scheduler",
+      "item": [
+        {
+          "name": "Current algorithm",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/scheduler/algorithm"
+          }
+        },
+        {
+          "name": "Update algorithm",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{internalApiKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/scheduler/algorithm",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_selection\": \"least_loaded\",\n  \"task_order\": \"priority\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Scheduler status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/scheduler/status"
+          }
+        },
+        {
+          "name": "Waiting tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/scheduler/queue?limit=20"
+          }
+        }
+      ]
+    }
+  ]
+}

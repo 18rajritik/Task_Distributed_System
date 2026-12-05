@@ -1,0 +1,45 @@
+name: TaskGrid backend
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 15
+    defaults:
+      run:
+        working-directory: TaskGrid
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: TaskGrid/backend/requirements*.txt
+      - run: python -m pip install -r backend/requirements-dev.txt
+      - run: python -m ruff check backend
+      - run: python -m pytest -q -rs backend/tests
+        env:
+          TASKGRID_TEST_MONGO_URI: mongodb://127.0.0.1:27017
+          TASKGRID_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      - name: Verify worker recovery and duplicate delivery
+        env:
+          TASKGRID_LIVE_TEST: '1'
+        run: python -m pytest -q backend/tests/integration/test_fault_tolerance.py -k compose
