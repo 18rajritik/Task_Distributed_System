@@ -39,6 +39,9 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build frontend
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://task-distributed-system.onrender.com' }}
+          VITE_WS_URL: ${{ vars.VITE_WS_URL || 'wss://task-distributed-system.onrender.com/ws/monitor' }}
         run: npm run build
 
       - name: Configure GitHub Pages
