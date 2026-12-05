@@ -1,5 +1,7 @@
 """Structured log persistence, legacy reads and indexed keyset pagination."""
 
+from __future__ import annotations
+
 from heapq import merge
 from uuid import UUID
 
