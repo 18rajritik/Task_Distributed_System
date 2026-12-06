@@ -113,8 +113,7 @@ class DatabaseResources:
     def initialize(self) -> None:
         with self._lock:
             if not self._initialized:
-                with timeout(5):
-                    ensure_indexes(self.database)
+                ensure_indexes(self.database)
                 self._initialized = True
 
     def check_mongodb(self) -> bool:
