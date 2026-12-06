@@ -179,7 +179,10 @@ def test_indexes_materialize_collections_and_are_idempotent():
         "benchmark_jobs",
         "benchmark_control",
         "task_admissions",
+        "team_sessions",
+        "team_projects",
     }
+    assert db.team_sessions.index_information()["expires_at_1"]["expireAfterSeconds"] == 0
     assert db.tasks.index_information()["task_id_1"]["unique"]
     assert db.workers.index_information()["worker_id_1"]["unique"]
     assert db.benchmarks.index_information()["benchmark_id_1"]["unique"]
