@@ -20,22 +20,22 @@ const readSession = (): Session | null => {
 }
 
 function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired: boolean }) {
-  const [signup, setSignup] = useState(false)
+  const [email, setEmail] = useState('')
+  const [sent, setSent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    const form = new FormData(e.currentTarget)
-    const credentials = { email: form.get('email'), password: form.get('password') }
+    const code = new FormData(e.currentTarget).get('code')
     setBusy(true)
     setError('')
     try {
-      if (signup) {
-        await teamRequest<User>('/auth/signup', undefined, 'POST', { ...credentials, name: form.get('name') })
-        setSignup(false)
-        setNotice('Account created. Sign in to open your workspace.')
-      } else onSession(await teamRequest<Session>('/auth/signin', undefined, 'POST', credentials))
+      if (sent) {
+        onSession(await teamRequest<Session>('/auth/otp/verify', undefined, 'POST', { email, code }))
+      } else {
+        await teamRequest('/auth/otp', undefined, 'POST', { email })
+        setSent(true)
+      }
     } catch (err) { setError(displayError(err)) }
     finally { setBusy(false) }
   }
@@ -43,18 +43,17 @@ function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired
     <div className="team-auth-wrap">
       <div className="team-brand"><Boxes size={22} /> TaskGrid</div>
       <section className="team-surface">
-        <h1>{signup ? 'Create your account' : 'Sign in'}</h1>
+        <h1>{sent ? 'Enter your email code' : 'Sign in with email'}</h1>
         <p className="team-muted">Plan projects and track work with your team.</p>
         {expired && <p className="team-note" role="status">Your session expired. Sign in again.</p>}
-        {notice && <p className="team-note" role="status">{notice}</p>}
+        {sent && <p role="status">Check {email} for your one-time code.</p>}
         {error && <p className="team-error" role="alert">{error}</p>}
         <form className="team-form" onSubmit={submit}>
-          {signup && <label>Name<input name="name" autoComplete="name" maxLength={140} required /></label>}
-          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
-          <label>Password<input name="password" type="password" minLength={12} maxLength={256} autoComplete={signup ? 'new-password' : 'current-password'} required /></label>
-          <button className="team-primary" disabled={busy}>{busy ? 'Working...' : signup ? 'Create account' : 'Sign in'}</button>
+          <label>Email<input value={email} onChange={e => setEmail(e.target.value)} readOnly={sent || busy} type="email" autoComplete="email" required /></label>
+          {sent && <label>Email code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,10}" required autoFocus /></label>}
+          <button className="team-primary" disabled={busy}>{busy ? 'Working...' : sent ? 'Verify and sign in' : 'Send email code'}</button>
         </form>
-        <button className="team-link" onClick={() => { setSignup(!signup); setError(''); setNotice('') }}>{signup ? 'Back to sign in' : 'Create an account'}</button>
+        {sent && <button className="team-link" disabled={busy} onClick={() => { setSent(false); setError('') }}>Request another code or change email</button>}
       </section>
     </div>
   </main>

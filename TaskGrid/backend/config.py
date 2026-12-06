@@ -19,6 +19,8 @@ class Settings(BaseSettings):
         env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore"
     )
 
+    supabase_url: str | None = None
+    supabase_anon_key: SecretStr | None = None
     app_name: str = "TaskGrid"
     app_env: Literal["development", "test", "production"] = "development"
     api_host: str = "0.0.0.0"

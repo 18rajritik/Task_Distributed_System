@@ -3,6 +3,7 @@
 import os
 from uuid import uuid4
 
+import httpx
 import mongomock
 import pytest
 from fastapi.testclient import TestClient
@@ -44,17 +45,27 @@ def client(request):
             mongo.drop_database(name)
 
 
-def test_team_workflow(client):
+def test_team_workflow(client, monkeypatch):
+    def provider(url, *, headers, json, timeout):
+        if url.endswith("/otp"):
+            return httpx.Response(200, json={})
+        if json["token"] != "123456":
+            return httpx.Response(403)
+        return httpx.Response(200, json={"user": {"email": json["email"], "email_confirmed_at": "verified"}})
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    from pydantic import SecretStr
+    client.app.state.settings.supabase_url = "https://example.supabase.co"
+    client.app.state.settings.supabase_anon_key = SecretStr("test")
+    monkeypatch.setattr("backend.api.team.httpx.post", provider)
+
 
     def account(name):
-        credentials = {"email": f"{name}@example.com", "password": "test-password-123"}
-        assert (
-            client.post(
-                BASE + "/auth/signup", json={**credentials, "name": name}
-            ).status_code
-            == 201
-        )
-        login = client.post(BASE + "/auth/signin", json=credentials)
+        credentials = {"email": f"{name}@example.com"}
+        assert client.post(BASE + "/auth/otp", json=credentials).status_code == 200
+        endpoint = BASE + "/auth/otp/verify"
+        assert client.post(endpoint, json={**credentials, "code": "000000"}).status_code == 401
+        login = client.post(endpoint, json={**credentials, "code": "123456"})
         assert login.status_code == 200
         headers = {"Authorization": "Bearer " + login.json()["token"]}
         assert (

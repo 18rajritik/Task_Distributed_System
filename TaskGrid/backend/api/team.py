@@ -7,19 +7,15 @@ from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from argon2 import PasswordHasher
-from argon2.exceptions import VerificationError
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
-from pymongo.errors import DuplicateKeyError
 
-from ..dependencies import DatabaseDependency
+from ..dependencies import DatabaseDependency, SettingsDependency
 from ..utils.datetime_utils import utc_now
 
 router = APIRouter(prefix="/api/team", tags=["team"])
-hasher = PasswordHasher()
-dummy_hash = hasher.hash(token_urlsafe())
 bearer = HTTPBearer(auto_error=False)
 Name = Annotated[str, Field(min_length=1, max_length=140)]
 Hours = Annotated[float, Field(ge=0, le=168)]
@@ -27,13 +23,12 @@ Status = Literal["To Do", "In Progress", "In Review", "Done"]
 PROJECT = "/projects/{project_id}"
 
 
-class Credentials(BaseModel):
+class EmailRequest(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=12, max_length=256)
 
 
-class Signup(Credentials):
-    name: Name
+class VerifyCode(EmailRequest):
+    code: str = Field(pattern=r"^[0-9]{6,10}$")
 
 
 class User(BaseModel):
@@ -46,37 +41,48 @@ class Session(BaseModel):
     expires_at: datetime
 
 
-@router.post("/auth/signup", status_code=201)
-def signup(body: Signup, db: DatabaseDependency) -> User:
-    row = {
-        "_id": body.email.casefold(),
-        "name": body.name,
-        "password_hash": hasher.hash(body.password),
-    }
-    try:
-        db.team_users.insert_one(row)
-    except DuplicateKeyError:
-        raise HTTPException(409, "Email already registered") from None
-    return User(id=row["_id"], name=row["name"])
-
-
 def digest(token):
     return sha256(token.encode()).hexdigest()
 
 
-@router.post("/auth/signin")
-def signin(body: Credentials, db: DatabaseDependency) -> Session:
-    row = db.team_users.find_one({"_id": body.email.casefold()})
+def auth_request(settings, endpoint, payload):
+    if not settings.supabase_url or not settings.supabase_anon_key:
+        raise HTTPException(503, "Email sign-in is not configured")
     try:
-        hasher.verify(row["password_hash"] if row else dummy_hash, body.password)
-    except VerificationError:
-        raise HTTPException(401, "Invalid credentials") from None
-    if not row:
-        raise HTTPException(401, "Invalid credentials")
+        response = httpx.post(
+            f"{settings.supabase_url.rstrip('/')}/auth/v1/{endpoint}",
+            headers={"apikey": settings.supabase_anon_key.get_secret_value()},
+            json=payload, timeout=12,
+        )
+    except httpx.RequestError:
+        raise HTTPException(503, "Email sign-in is temporarily unavailable") from None
+    if response.status_code == 429:
+        raise HTTPException(429, "Please wait before trying again")
+    if response.is_error:
+        if endpoint == "verify" and response.status_code in (400, 403, 422):
+            raise HTTPException(401, "The code is invalid or has expired")
+        raise HTTPException(503, "Email sign-in is temporarily unavailable")
+    return response
+
+
+@router.post("/auth/otp")
+def send_code(body: EmailRequest, settings: SettingsDependency) -> dict[str, bool]:
+    auth_request(settings, "otp", {"email": body.email, "create_user": True})
+    return {"sent": True}
+
+
+@router.post("/auth/otp/verify")
+def verify_code(body: VerifyCode, settings: SettingsDependency, db: DatabaseDependency) -> Session:
+    response = auth_request(settings, "verify", {"email": body.email, "token": body.code, "type": "email"})
+    user = response.json().get("user") or {}
+    email = body.email.casefold()
+    if not user.get("email_confirmed_at") or (user.get("email") or "").casefold() != email:
+        raise HTTPException(401, "Email verification failed")
+    db.team_users.update_one({"_id": email}, {"$setOnInsert": {"name": email.split("@")[0]}}, upsert=True)
     token = token_urlsafe(32)
     expires = utc_now() + timedelta(hours=12)
     db.team_sessions.insert_one(
-        {"_id": digest(token), "user_id": row["_id"], "expires_at": expires}
+        {"_id": digest(token), "user_id": email, "expires_at": expires}
     )
     return Session(token=token, expires_at=expires)
 
