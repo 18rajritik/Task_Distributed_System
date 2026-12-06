@@ -11,7 +11,6 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
-from pymongo.errors import DuplicateKeyError
 
 from ..dependencies import DatabaseDependency, SettingsDependency
 from ..utils.datetime_utils import utc_now
