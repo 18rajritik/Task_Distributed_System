@@ -18,6 +18,7 @@ from .api.logs import router as logs_router
 from .api.metrics import router as metrics_router
 from .api.scheduler import router as scheduler_router
 from .api.tasks import router as tasks_router
+from .api.team import router as team_router
 from .api.websocket import router as websocket_router
 from .api.workers import router as workers_router
 from .config import Settings, get_settings
@@ -92,6 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(tasks_router)
+    app.include_router(team_router)
     app.include_router(workers_router)
     app.include_router(scheduler_router)
     app.include_router(benchmarks_router)

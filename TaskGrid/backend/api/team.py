@@ -1,0 +1,510 @@
+"""Collaboration API backed by MongoDB."""
+
+from datetime import datetime, timedelta
+from hashlib import sha256
+from secrets import token_urlsafe
+from typing import Annotated, Literal
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import AwareDatetime, BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
+
+from ..dependencies import DatabaseDependency
+from ..utils.datetime_utils import utc_now
+
+router = APIRouter(prefix="/api/team", tags=["team"])
+hasher = PasswordHasher()
+dummy_hash = hasher.hash(token_urlsafe())
+bearer = HTTPBearer(auto_error=False)
+Name = Annotated[str, Field(min_length=1, max_length=140)]
+Hours = Annotated[float, Field(ge=0, le=168)]
+Status = Literal["To Do", "In Progress", "In Review", "Done"]
+PROJECT = "/projects/{project_id}"
+
+
+class Credentials(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=256)
+
+
+class Signup(Credentials):
+    name: Name
+
+
+class User(BaseModel):
+    id: str
+    name: str
+
+
+class Session(BaseModel):
+    token: str
+    expires_at: datetime
+
+
+@router.post("/auth/signup", status_code=201)
+def signup(body: Signup, db: DatabaseDependency) -> User:
+    row = {
+        "_id": body.email.casefold(),
+        "name": body.name,
+        "password_hash": hasher.hash(body.password),
+    }
+    try:
+        db.team_users.insert_one(row)
+    except DuplicateKeyError:
+        raise HTTPException(409, "Email already registered") from None
+    return User(id=row["_id"], name=row["name"])
+
+
+def digest(token):
+    return sha256(token.encode()).hexdigest()
+
+
+@router.post("/auth/signin")
+def signin(body: Credentials, db: DatabaseDependency) -> Session:
+    row = db.team_users.find_one({"_id": body.email.casefold()})
+    try:
+        hasher.verify(row["password_hash"] if row else dummy_hash, body.password)
+    except VerificationError:
+        raise HTTPException(401, "Invalid credentials") from None
+    if not row:
+        raise HTTPException(401, "Invalid credentials")
+    token = token_urlsafe(32)
+    expires = utc_now() + timedelta(hours=12)
+    db.team_sessions.insert_one(
+        {"_id": digest(token), "user_id": row["_id"], "expires_at": expires}
+    )
+    return Session(token=token, expires_at=expires)
+
+
+@router.get("/auth/me")
+def me(
+    db: DatabaseDependency,
+    auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> User:
+    if auth:
+        session = db.team_sessions.find_one(
+            {"_id": digest(auth.credentials), "expires_at": {"$gt": utc_now()}}
+        )
+        if session:
+            row = db.team_users.find_one({"_id": session["user_id"]})
+            if row:
+                return User(id=row["_id"], name=row["name"])
+    raise HTTPException(401, "Sign in required", headers={"WWW-Authenticate": "Bearer"})
+
+
+Actor = Annotated[User, Depends(me)]
+
+
+class ProjectInput(BaseModel):
+    name: Name
+    timezone: str = Field(default="UTC", max_length=100)
+
+
+class Profile(BaseModel):
+    capacity: Hours | None = None
+    skills: list[Name] = Field(default_factory=list, max_length=30)
+
+
+class Member(Profile):
+    user_id: str
+    name: str
+    role: Literal["lead", "member"]
+
+
+class Project(ProjectInput):
+    id: str
+    members: list[Member]
+
+
+class InviteInput(BaseModel):
+    email: EmailStr
+
+
+class Invite(BaseModel):
+    id: str
+    project_id: str
+    project_name: str
+
+
+def project_view(row):
+    return Project(
+        id=row["_id"],
+        name=row["name"],
+        timezone=row["timezone"],
+        members=row["members"],
+    )
+
+
+def membership(actor, role):
+    return Member(user_id=actor.id, name=actor.name, role=role).model_dump()
+
+
+def project(db, project_id, actor, lead=False):
+    row = db.team_projects.find_one({"_id": project_id, "members.user_id": actor.id})
+    if row is None:
+        raise HTTPException(404, "Project not found")
+    if lead and not any(
+        m["user_id"] == actor.id and m["role"] == "lead" for m in row["members"]
+    ):
+        raise HTTPException(403, "Project lead required")
+    return row
+
+
+def save(db, row, **changes):
+    """Commit each project's changes as one compare-and-set operation."""
+    result = db.team_projects.update_one(
+        {"_id": row["_id"], "revision": row["revision"]},
+        {"$set": changes, "$inc": {"revision": 1}},
+    )
+    if not result.matched_count:
+        raise HTTPException(409, "Project changed. Reload and retry.")
+
+
+@router.post("/projects", status_code=201)
+def create_project(body: ProjectInput, actor: Actor, db: DatabaseDependency) -> Project:
+    try:
+        ZoneInfo(body.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "Invalid IANA time zone") from None
+    row = {
+        "_id": uuid4().hex,
+        **body.model_dump(),
+        "revision": 0,
+        "members": [membership(actor, "lead")],
+        "invites": [],
+        "tasks": [],
+        "activity": [],
+    }
+    db.team_projects.insert_one(row)
+    return project_view(row)
+
+
+@router.get("/projects")
+def projects(actor: Actor, db: DatabaseDependency) -> list[Project]:
+    return [
+        project_view(row)
+        for row in db.team_projects.find({"members.user_id": actor.id})
+    ]
+
+
+@router.get(PROJECT)
+def get_project(project_id: str, actor: Actor, db: DatabaseDependency) -> Project:
+    return project_view(project(db, project_id, actor))
+
+
+@router.put(PROJECT + "/members/{user_id}")
+def profile(
+    project_id: str, user_id: str, body: Profile, actor: Actor, db: DatabaseDependency
+) -> Member:
+    row = project(db, project_id, actor, lead=True)
+    for item in row["members"]:
+        if item["user_id"] == user_id:
+            item.update(body.model_dump())
+            save(db, row, members=row["members"])
+            return Member.model_validate(item)
+    raise HTTPException(404, "Member not found")
+
+
+def invite_view(row, item):
+    return Invite(id=item["id"], project_id=row["_id"], project_name=row["name"])
+
+
+@router.post(PROJECT + "/invitations", status_code=201)
+def invite(
+    project_id: str, body: InviteInput, actor: Actor, db: DatabaseDependency
+) -> Invite:
+    row = project(db, project_id, actor, lead=True)
+    target = body.email.casefold()
+    if not db.team_users.find_one({"_id": target}):
+        raise HTTPException(404, "Invitee must have an account")
+    if any(m["user_id"] == target for m in row["members"]):
+        raise HTTPException(409, "Already a member")
+    for item in row["invites"]:
+        if item["user_id"] == target:
+            return invite_view(row, item)
+    if len(row["members"]) + len(row["invites"]) >= 100:
+        raise HTTPException(409, "Project membership limit reached")
+    item = {"id": uuid4().hex, "user_id": target}
+    save(db, row, invites=[*row["invites"], item])
+    return invite_view(row, item)
+
+
+@router.get("/invitations")
+def invitations(actor: Actor, db: DatabaseDependency) -> list[Invite]:
+    return [
+        invite_view(row, item)
+        for row in db.team_projects.find({"invites.user_id": actor.id})
+        for item in row["invites"]
+        if item["user_id"] == actor.id
+    ]
+
+
+@router.post("/invitations/{invite_id}/accept")
+def accept(invite_id: str, actor: Actor, db: DatabaseDependency) -> Project:
+    row = db.team_projects.find_one(
+        {"invites": {"$elemMatch": {"id": invite_id, "user_id": actor.id}}}
+    )
+    if not row:
+        raise HTTPException(404, "Invitation not found")
+    row["members"].append(membership(actor, "member"))
+    save(
+        db,
+        row,
+        members=row["members"],
+        invites=[item for item in row["invites"] if item["id"] != invite_id],
+    )
+    return project_view(row)
+
+
+class Progress(BaseModel):
+    status: Status = "To Do"
+    blocker: str = Field(default="", max_length=1000)
+
+
+class TaskInput(Progress):
+    title: Name
+    description: str = Field(default="", max_length=4000)
+    assignee: str | None = None
+    due_at: AwareDatetime
+    priority: int = Field(default=3, ge=1, le=5)
+    estimated_hours: Hours | None = None
+    dependencies: list[str] = Field(default_factory=list, max_length=30)
+    required_skill: Name | None = None
+
+
+class Task(TaskInput):
+    id: str
+    project_id: str
+    blocked: bool
+
+
+class Activity(BaseModel):
+    actor_id: str
+    task_id: str
+    at: datetime
+    changes: dict
+
+
+def task_view(row, item):
+    done = {t["id"] for t in row["tasks"] if t["status"] == "Done"}
+    return Task(
+        **item,
+        project_id=row["_id"],
+        blocked=bool(item["blocker"] or set(item["dependencies"]) - done),
+    )
+
+
+def find_task(row, task_id):
+    for task in row["tasks"]:
+        if task["id"] == task_id:
+            return task
+    raise HTTPException(404, "Task not found")
+
+
+def validate_task(row, task):
+    if task["assignee"] is not None and not any(
+        m["user_id"] == task["assignee"] for m in row["members"]
+    ):
+        raise HTTPException(422, "Assignee must belong to the project")
+    graph = {t["id"]: t["dependencies"] for t in row["tasks"]}
+    pending = list(task["dependencies"])
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if node == task["id"]:
+            raise HTTPException(422, "Circular task dependency")
+        if node not in graph:
+            raise HTTPException(422, "Dependency must belong to the project")
+        if node not in visited:
+            visited.add(node)
+            pending.extend(graph[node])
+
+
+def write_task(db, row, task, previous, actor):
+    validate_task(row, task)
+    changes = {
+        key: {"from": previous.get(key), "to": task[key]}
+        for key in ("assignee", "due_at", "status", "blocker")
+        if previous.get(key) != task[key]
+    }
+    if changes:
+        row["activity"].append(
+            {
+                "actor_id": actor.id,
+                "task_id": task["id"],
+                "at": utc_now(),
+                "changes": changes,
+            }
+        )
+    row["tasks"] = [item for item in row["tasks"] if item["id"] != task["id"]] + [task]
+    save(db, row, tasks=row["tasks"], activity=row["activity"][-1000:])
+    return task_view(row, task)
+
+
+@router.post(PROJECT + "/tasks", status_code=201)
+def create_task(
+    project_id: str, body: TaskInput, actor: Actor, db: DatabaseDependency
+) -> Task:
+    row = project(db, project_id, actor, lead=True)
+    if len(row["tasks"]) >= 500:
+        raise HTTPException(409, "Project task limit reached")
+    return write_task(db, row, {**body.model_dump(), "id": uuid4().hex}, {}, actor)
+
+
+@router.put(PROJECT + "/tasks/{task_id}")
+def update_task(
+    project_id: str, task_id: str, body: TaskInput, actor: Actor, db: DatabaseDependency
+) -> Task:
+    row = project(db, project_id, actor, lead=True)
+    return write_task(
+        db, row, {**body.model_dump(), "id": task_id}, find_task(row, task_id), actor
+    )
+
+
+@router.put(PROJECT + "/tasks/{task_id}/progress")
+def progress(
+    project_id: str, task_id: str, body: Progress, actor: Actor, db: DatabaseDependency
+) -> Task:
+    row = project(db, project_id, actor)
+    before = find_task(row, task_id)
+    if before["assignee"] != actor.id:
+        raise HTTPException(403, "Only the assignee can update progress")
+    return write_task(
+        db, row, {**before, **body.model_dump(exclude_unset=True)}, before, actor
+    )
+
+
+@router.get(PROJECT + "/tasks")
+def board(
+    project_id: str,
+    actor: Actor,
+    db: DatabaseDependency,
+    status: Status | None = None,
+    assignee: str | None = None,
+    due_before: AwareDatetime | None = None,
+    due_after: AwareDatetime | None = None,
+) -> list[Task]:
+    row = project(db, project_id, actor)
+    return [
+        task_view(row, task)
+        for task in sorted(row["tasks"], key=lambda t: t["due_at"])
+        if (status is None or task["status"] == status)
+        and (assignee is None or task["assignee"] == assignee)
+        and (due_before is None or task["due_at"] < due_before)
+        and (due_after is None or task["due_at"] >= due_after)
+    ]
+
+
+@router.get("/my-work")
+def my_work(actor: Actor, db: DatabaseDependency) -> list[Task]:
+    return sorted(
+        [
+            task_view(row, task)
+            for row in db.team_projects.find(
+                {"members.user_id": actor.id, "tasks.assignee": actor.id}
+            )
+            for task in row["tasks"]
+            if task["assignee"] == actor.id
+        ],
+        key=lambda task: task.due_at,
+    )
+
+
+@router.get(PROJECT + "/activity")
+def activity(project_id: str, actor: Actor, db: DatabaseDependency) -> list[Activity]:
+    return [
+        Activity.model_validate(item)
+        for item in reversed(project(db, project_id, actor)["activity"])
+    ]
+
+
+class Candidate(BaseModel):
+    user_id: str
+    name: str
+    remaining_hours: float | None
+    reason: str
+
+
+class Suggestion(BaseModel):
+    candidates: list[Candidate]
+    recommended: Candidate | None
+    message: str
+
+
+def week_of(instant, zone):
+    day = instant.astimezone(zone).date()
+    return day - timedelta(days=day.weekday())
+
+
+def rank(row, task):
+    zone = ZoneInfo(row["timezone"])
+    week = week_of(task["due_at"], zone)
+    candidates = []
+    for person in row["members"]:
+        skill = task["required_skill"]
+        if skill and skill.casefold() not in {s.casefold() for s in person["skills"]}:
+            continue
+        estimates = [
+            t["estimated_hours"]
+            for t in row["tasks"]
+            if t["assignee"] == person["user_id"]
+            and t["status"] != "Done"
+            and week_of(t["due_at"], zone) == week
+        ]
+        capacity = person["capacity"]
+        remaining = None
+        if capacity is not None and None not in estimates:
+            remaining = round(capacity - sum(estimates), 4)
+        candidates.append(
+            Candidate(
+                user_id=person["user_id"],
+                name=person["name"],
+                remaining_hours=remaining,
+                reason=(
+                    "Capacity or assigned effort is unknown"
+                    if remaining is None
+                    else f"{remaining:g} hours remain in the deadline week"
+                ),
+            )
+        )
+    candidates.sort(
+        key=lambda c: (c.remaining_hours is None, -(c.remaining_hours or 0), c.user_id)
+    )
+    estimate = task["estimated_hours"]
+    recommended = next(
+        (
+            c
+            for c in candidates
+            if estimate is not None
+            and c.remaining_hours is not None
+            and c.remaining_hours >= estimate
+        ),
+        None,
+    )
+    if estimate is None:
+        message = "Add a task estimate to determine whether anyone has enough capacity."
+    elif recommended:
+        message = (
+            "Confirm or override the suggestion. Workload is a deadline-week estimate."
+        )
+    else:
+        message = (
+            "No eligible member has enough confirmed capacity in the deadline week."
+        )
+    return Suggestion(candidates=candidates, recommended=recommended, message=message)
+
+
+@router.get(PROJECT + "/tasks/{task_id}/suggestion")
+def suggestion(
+    project_id: str, task_id: str, actor: Actor, db: DatabaseDependency
+) -> Suggestion:
+    row = project(db, project_id, actor, lead=True)
+    task = find_task(row, task_id)
+    if task["assignee"] is not None:
+        raise HTTPException(409, "Suggestions are for unassigned tasks")
+    return rank(row, task)

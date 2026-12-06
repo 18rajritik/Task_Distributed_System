@@ -28,6 +28,9 @@ def create_client(settings: Settings) -> MongoClient:
 def ensure_indexes(db: Database) -> None:
     db.task_admissions.create_index("expires_at", expireAfterSeconds=0)
     """Create collections through their indexes, preserving scheduler query contracts."""
+    db.team_sessions.create_index("expires_at", expireAfterSeconds=0)
+    db.team_projects.create_index("members.user_id")
+    db.team_projects.create_index("invites.user_id")
     db.tasks.create_index("task_id", unique=True)
     db.tasks.create_index(
         [("status", ASCENDING), ("created_at", ASCENDING), ("task_id", ASCENDING)]
