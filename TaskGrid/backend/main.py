@@ -72,20 +72,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sampler = None
         instance_id = settings.instance_id
         heartbeat = None
+        relay = None
+        notification_worker = None
         try:
             app.state.resources = pools
-            startup_lock = pools.redis.lock("taskgrid:startup-lock", timeout=60, blocking_timeout=30)
-            acquired = await run_in_threadpool(startup_lock.acquire)
-            if not acquired:
-                raise RuntimeError("Timed out waiting for the shared startup lock")
-            try:
+            lock_factory = getattr(pools.redis, "lock", None)
+            if callable(lock_factory):
+                startup_lock = lock_factory("taskgrid:startup-lock", timeout=60, blocking_timeout=30)
+                acquired = await run_in_threadpool(startup_lock.acquire)
+                if not acquired:
+                    raise RuntimeError("Timed out waiting for the shared startup lock")
+                try:
+                    await run_in_threadpool(pools.check_mongodb)
+                finally:
+                    await run_in_threadpool(startup_lock.release)
+            else:
                 await run_in_threadpool(pools.check_mongodb)
-            finally:
-                await run_in_threadpool(startup_lock.release)
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
             heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
-            relay = asyncio.create_task(_event_relay(pools))
-            notification_worker = asyncio.create_task(_notification_worker(pools, settings))
+            if await run_in_threadpool(pools.check_redis):
+                relay = asyncio.create_task(_event_relay(pools))
+                notification_worker = asyncio.create_task(_notification_worker(pools, settings))
             yield
         finally:
             if sampler is not None:
@@ -94,10 +101,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if heartbeat is not None:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
-            relay.cancel()
-            await asyncio.gather(relay, return_exceptions=True)
-            notification_worker.cancel()
-            await asyncio.gather(notification_worker, return_exceptions=True)
+            if relay is not None:
+                relay.cancel()
+                await asyncio.gather(relay, return_exceptions=True)
+            if notification_worker is not None:
+                notification_worker.cancel()
+                await asyncio.gather(notification_worker, return_exceptions=True)
             try:
                 pools.redis.delete(f"taskgrid:backend-instance:{instance_id}")
             except RedisError:

@@ -181,6 +181,16 @@ def test_indexes_materialize_collections_and_are_idempotent():
         "task_admissions",
         "team_sessions",
         "team_projects",
+        "team_comments",
+        "team_events",
+        "team_event_outbox",
+        "team_event_sequences",
+        "team_notifications",
+        "team_replay_baselines",
+        "team_template_requests",
+        "team_system_audit",
+        "scheduler_leader",
+        "demo_faults",
     }
     assert db.team_sessions.index_information()["expires_at_1"]["expireAfterSeconds"] == 0
     assert db.tasks.index_information()["task_id_1"]["unique"]

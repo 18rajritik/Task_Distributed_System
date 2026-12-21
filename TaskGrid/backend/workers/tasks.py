@@ -68,7 +68,7 @@ def execute_attempt(
     ownership = AttemptOwner(UUID(task_id), UUID(attempt_id), worker_id, instance)
     with create_client(settings) as client:
         database = client[settings.mongo_db_name]
-        if settings.taskgrid_demo_mode and settings.app_env != "production":
+        if getattr(settings, "taskgrid_demo_mode", False) and settings.app_env != "production":
             fault = database.demo_faults.find_one({"type": {"$in": ["kill_worker", "pause_worker", "force_timeout"]}, "target": {"$in": [worker_id, "global"]}})
             if fault:
                 logger.warning("Demo fault %s intercepted execution on %s", fault["type"], worker_id)
