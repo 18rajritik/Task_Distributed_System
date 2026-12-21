@@ -20,7 +20,8 @@ const readSession = (): Session | null => {
   catch { return null }
 }
 
-function Chat({ project, messages, loading, presence, send }: { project: Project; messages: ChatMessage[]; loading: boolean; presence: Record<string, string>; send: (body: string) => Promise<void> }) {
+type CollaborationHint = { kind: 'viewing' | 'editing' | 'typing'; member_id: string; target: string; last_seen: string }
+function Chat({ project, messages, loading, presence, collab, signal, send }: { project: Project; messages: ChatMessage[]; loading: boolean; presence: Record<string, string>; collab: CollaborationHint[]; signal: (kind: CollaborationHint['kind'], target: string) => void; send: (body: string) => Promise<void> }) {
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   async function submit(e: FormEvent) {
@@ -37,7 +38,8 @@ function Chat({ project, messages, loading, presence, send }: { project: Project
       {!loading && !messages.length && <p className="team-empty">No messages yet. Start the conversation with your team.</p>}
       {messages.map(message => <article className="team-chat-message" key={message.id}><div className="team-chat-avatar" aria-hidden="true">{message.author_name.slice(0, 1).toUpperCase()}</div><div><div className="team-chat-meta"><strong>{message.author_name}</strong><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></div><p>{message.body}</p></div></article>)}
     </div>
-    <form className="team-chat-compose" onSubmit={submit}><label className="sr-only" htmlFor="team-chat-message">Message</label><textarea id="team-chat-message" value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={2} placeholder="Write a message to your team…" required /><button className="team-primary" disabled={busy || !body.trim()}><Send size={15} />{busy ? 'Sending…' : 'Send'}</button></form>
+    {collab.some(item => item.kind === 'typing' && item.target === 'chat') && <p className="team-muted" role="status">Someone is typing…</p>}
+    <form className="team-chat-compose" onSubmit={submit}><label className="sr-only" htmlFor="team-chat-message">Message</label><textarea id="team-chat-message" value={body} onChange={e => { setBody(e.target.value); signal('typing', 'chat') }} maxLength={4000} rows={2} placeholder="Write a message to your team…" required /><button className="team-primary" disabled={busy || !body.trim()}><Send size={15} />{busy ? 'Sending…' : 'Send'}</button></form>
   </section>
 }
 
@@ -121,6 +123,8 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
   const [navOpen, setNavOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [presence, setPresence] = useState<Record<string, string>>({})
+  const [collab, setCollab] = useState<CollaborationHint[]>([])
+  const socketRef = useRef<WebSocket | undefined>(undefined)
   const [chatLoading, setChatLoading] = useState(false)
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [unreadNotifications, setUnreadNotifications] = useState(0)
@@ -157,13 +161,15 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
         try {
           const value = JSON.parse(event.data) as { event_type?: string; members?: Array<{ member_id: string; last_seen: string }> }
           if (value.event_type === 'presence.snapshot' && value.members) setPresence(Object.fromEntries(value.members.map(member => [member.member_id, member.last_seen])))
+          if (value.event_type === 'collaboration.snapshot') setCollab((value as unknown as { items: CollaborationHint[] }).items ?? [])
         } catch { /* Ignore malformed events and keep the last valid snapshot. */ }
       }
       socket.onclose = () => { if (!stopped) { timer = window.setTimeout(connect, retry); retry = Math.min(retry * 2, 15000) } }
       socket.onerror = () => socket?.close()
     }
     connect()
-    return () => { stopped = true; if (timer) window.clearTimeout(timer); socket?.close(); setPresence({}) }
+    socketRef.current = socket
+    return () => { stopped = true; if (timer) window.clearTimeout(timer); socket?.close(); socketRef.current = undefined; setPresence({}); setCollab([]) }
   }, [project?.id, screen, token, loadMessages])
 
   const refresh = useCallback(async () => {
@@ -319,7 +325,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
             <ProjectBoard project={project} tasks={projectTasks} allProjects={data.projects} open={openTask} action={action} token={token} />
           </>}
           {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} userEmail={data.me.email ?? data.me.id} lead={isLead} busy={busy} token={token} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
-          {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} presence={presence} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
+          {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} presence={presence} collab={collab} signal={(kind, target) => socketRef.current?.send(JSON.stringify({ kind, target }))} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
           {screen === 'Deadlines' && <Deadlines data={data} open={openTask} />}
           {project && screen === 'Activity' && !selected && <section className="team-surface"><h2>Project activity</h2><History events={activity} project={project} tasks={projectTasks} error={activityError} loading={activityLoading} retry={refresh} /></section>}
           {selected && selectedProject && <TaskDetail key={selected.id} task={selected} project={selectedProject} tasks={data.tasks.filter(t => t.project_id === selectedProject.id)} user={data.me}

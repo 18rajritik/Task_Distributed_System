@@ -102,3 +102,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added Redis-backed presence keys with a short TTL, snapshots, and presence publish events so presence survives across backend replicas. MongoDB remains the membership source of truth.
 - Added frontend chat presence with online/last-seen labels, automatic reconnect with exponential backoff, and snapshot replacement to avoid duplicate state.
 - Validation: backend lint/compile and frontend build are being run for this step. The browser UI currently consumes presence snapshots; richer viewing/editing/typing events are planned for the collaboration phase.
+
+## Step 5 — Viewing, editing and typing indicators
+
+- Added Redis TTL collaboration hints for `viewing`, `editing`, and `typing`, with a one-second per-member/project rate limit. Hints are advisory only and do not affect task saves or version conflict checks.
+- The project socket now sends collaboration snapshots and clears state naturally after the eight-second TTL or disconnect cleanup.
+- Chat sends typing hints and displays an active typing message. Reconnect replaces the snapshot so stale indicators are not retained.
+- Task-specific viewing/editing indicators remain partial: the shared socket protocol is ready, but the task detail editor still needs its focus/close lifecycle wired to emit task-targeted hints.

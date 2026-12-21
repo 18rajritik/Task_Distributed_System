@@ -12,6 +12,7 @@
 .team-presence-list i { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
 .team-presence-list .online { color: var(--team-text); }
 .team-presence-list .online i { background: var(--team-accent); box-shadow: 0 0 0 3px rgba(145, 226, 205, .12); }
+.team-collab-hint { color: var(--team-muted); font-size: 12px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 550px) { .team-chat-compose { grid-template-columns: 1fr; } .team-chat-compose button { justify-self: end; } }
 .team-board-tools { display: grid; gap: 14px; }

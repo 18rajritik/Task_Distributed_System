@@ -21,6 +21,8 @@ CLIENT_QUEUE_SIZE = 100
 SEND_TIMEOUT_SECONDS = 10
 KEEPALIVE_SECONDS = 20
 TEAM_PRESENCE_TTL = 35
+COLLAB_TTL = 8
+COLLAB_RATE_LIMIT = 12
 
 
 def _auth_ok(websocket: WebSocket, configured: SecretStr | None) -> bool:
@@ -80,6 +82,19 @@ def _presence_snapshot(redis_client, project_id: str) -> list[dict[str, str]]:
     return result
 
 
+def _collaboration_snapshot(redis_client, project_id: str) -> list[dict[str, str]]:
+    result = []
+    for key in redis_client.scan_iter(match=f"taskgrid:collab:{project_id}:*"):
+        raw = key.decode() if isinstance(key, bytes) else key
+        parts = raw.split(":", 5)
+        if len(parts) != 6:
+            continue
+        value = redis_client.get(key)
+        if value:
+            result.append({"kind": parts[3], "member_id": parts[4], "target": parts[5], "last_seen": value.decode() if isinstance(value, bytes) else str(value)})
+    return result
+
+
 @router.websocket("/ws/team/{project_id}")
 async def team_presence(websocket: WebSocket, project_id: str) -> None:
     resources = websocket.app.state.resources
@@ -102,11 +117,28 @@ async def team_presence(websocket: WebSocket, project_id: str) -> None:
             await asyncio.to_thread(resources.redis.setex, key, TEAM_PRESENCE_TTL, now)
             snapshot = await asyncio.to_thread(_presence_snapshot, resources.redis, project_id)
             await websocket.send_json({"event_id": f"presence:{project_id}:{now}", "event_type": "presence.snapshot", "project_id": project_id, "members": snapshot})
+            collab = await asyncio.to_thread(_collaboration_snapshot, resources.redis, project_id)
+            await websocket.send_json({"event_id": f"collaboration:{project_id}:{now}", "event_type": "collaboration.snapshot", "project_id": project_id, "items": collab})
             await asyncio.to_thread(resources.redis.publish, channel, json.dumps({"event_type": "presence.updated", "project_id": project_id, "member_id": member_id, "last_seen": now}))
             try:
                 message = await asyncio.wait_for(websocket.receive_text(), timeout=10)
                 if message:
                     await asyncio.to_thread(resources.redis.setex, key, TEAM_PRESENCE_TTL, now)
+                    try:
+                        payload = json.loads(message)
+                    except (TypeError, ValueError):
+                        payload = {}
+                    kind = payload.get("kind")
+                    target = str(payload.get("target", ""))[:160]
+                    if kind in {"viewing", "editing", "typing"} and target:
+                        rate_key = f"taskgrid:collab-rate:{project_id}:{member_id}"
+                        allowed = await asyncio.to_thread(resources.redis.incr, rate_key)
+                        if allowed == 1:
+                            await asyncio.to_thread(resources.redis.expire, rate_key, 1)
+                        if allowed <= COLLAB_RATE_LIMIT:
+                            collab_key = f"taskgrid:collab:{project_id}:{kind}:{member_id}:{target}"
+                            await asyncio.to_thread(resources.redis.setex, collab_key, COLLAB_TTL, now)
+                            await asyncio.to_thread(resources.redis.publish, channel, json.dumps({"event_type": "collaboration.updated", "project_id": project_id, "kind": kind, "member_id": member_id, "target": target, "last_seen": now}))
             except TimeoutError:
                 pass
             fresh = await asyncio.to_thread(_team_session, websocket, resources.database)
