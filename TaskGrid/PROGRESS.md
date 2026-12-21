@@ -130,3 +130,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added a per-project replay baseline and `GET /api/team/projects/{project_id}/replay?at=...`. Requests before the baseline are rejected with `416`; no pre-baseline history is fabricated.
 - Added a read-only frontend replay control with date/time selection and baseline completeness messaging.
 - Project/member changes are not yet uniformly event-wrapped, so replay is complete for task changes after the baseline but member/project historical reconstruction remains partial.
+
+## Step 9 — Dependency graph and critical path
+
+- Added `GET /api/team/projects/{project_id}/dependency-graph` with permission checks, nodes, edges, blocked/missing-estimate flags, bottlenecks, and a longest path weighted by estimated hours.
+- Existing cycle rejection remains active; the analysis also rejects a cycle if corrupted data bypasses normal task validation.
+- Finished tasks contribute zero remaining duration and missing estimates are reported rather than guessed.
+- Added a keyboard-readable list view with critical-path and blocked highlights. A visual node canvas is not yet included; the list is the mobile/accessibility fallback and current primary view.

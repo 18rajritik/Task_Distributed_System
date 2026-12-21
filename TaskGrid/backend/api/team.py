@@ -93,6 +93,15 @@ class ReplayBoard(BaseModel):
     events: list[dict]
 
 
+class DependencyGraph(BaseModel):
+    nodes: list[dict]
+    edges: list[dict]
+    critical_path: list[str]
+    critical_hours: float | None
+    missing_estimates: list[str]
+    bottlenecks: list[str]
+
+
 class FailureSimulation(BaseModel):
     action: Literal["kill_worker", "pause_worker", "recover_worker", "delay_heartbeat", "force_timeout", "duplicate_message", "stop_scheduler"]
     target: str = Field(default="", max_length=160)
@@ -658,6 +667,48 @@ def replay_board(project_id: str, at: datetime, actor: Actor, db: DatabaseDepend
         if task:
             tasks = [item for item in tasks if item.get("id") != task.get("id")] + [task]
     return ReplayBoard(project_id=project_id, at=at, baseline_at=baseline_at, complete_from=baseline_at, tasks=tasks, events=events)
+
+
+@router.get(PROJECT + "/dependency-graph", response_model=DependencyGraph)
+def dependency_graph(project_id: str, actor: Actor, db: DatabaseDependency) -> DependencyGraph:
+    row = project(db, project_id, actor)
+    tasks = row.get("tasks", [])
+    by_id = {task["id"]: task for task in tasks}
+    edges = [{"from": dependency, "to": task["id"]} for task in tasks for dependency in task.get("dependencies", []) if dependency in by_id]
+    indegree = {task["id"]: 0 for task in tasks}
+    outgoing = {task["id"]: [] for task in tasks}
+    for edge in edges:
+        indegree[edge["to"]] += 1
+        outgoing[edge["from"]].append(edge["to"])
+    queue = [task_id for task_id, degree in indegree.items() if degree == 0]
+    order = []
+    while queue:
+        current = queue.pop(0); order.append(current)
+        for child in outgoing[current]:
+            indegree[child] -= 1
+            if indegree[child] == 0: queue.append(child)
+    if len(order) != len(tasks):
+        raise HTTPException(409, "Dependency cycle detected")
+    missing = [task["id"] for task in tasks if task.get("estimated_hours") is None and task.get("status") != "Done"]
+    distance = {task_id: 0.0 for task_id in by_id}
+    previous = {}
+    for task_id in order:
+        task = by_id[task_id]; weight = 0.0 if task.get("status") == "Done" else task.get("estimated_hours")
+        if weight is None: continue
+        for child in outgoing[task_id]:
+            child_weight = 0.0 if by_id[child].get("status") == "Done" else by_id[child].get("estimated_hours")
+            if child_weight is None: continue
+            candidate = distance[task_id] + weight
+            if candidate > distance[child]: distance[child] = candidate; previous[child] = task_id
+    ends = [task_id for task_id in by_id if not outgoing[task_id]]
+    valid_ends = [task_id for task_id in ends if task_id not in missing]
+    critical_end = max(valid_ends, key=lambda task_id: distance[task_id], default=None)
+    path = []
+    while critical_end:
+        path.append(critical_end); critical_end = previous.get(critical_end)
+    path.reverse()
+    bottlenecks = sorted(by_id, key=lambda task_id: len(outgoing[task_id]), reverse=True)[:3]
+    return DependencyGraph(nodes=[{"id": task["id"], "title": task["title"], "status": task["status"], "estimated_hours": task.get("estimated_hours"), "blocked": bool(task.get("blocked")) or task["id"] in missing} for task in tasks], edges=edges, critical_path=path, critical_hours=distance[path[-1]] if path else None, missing_estimates=missing, bottlenecks=bottlenecks)
 
 
 @router.post(PROJECT + "/tasks", status_code=201)

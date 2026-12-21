@@ -64,6 +64,15 @@ function HistoricalReplay({ project, token }: { project: Project; token: string 
   return <section className="team-surface"><div className="team-board-head"><div><h3>Historical board replay</h3><p className="team-muted">Read-only reconstruction. Complete history starts at the recorded baseline.</p></div><label>Time<input type="datetime-local" value={at} onChange={e => setAt(e.target.value)} /></label><button onClick={() => void replay()}>Replay</button></div>{error && <p className="team-error" role="alert">{error}</p>}{result && <p className="team-note">Read-only board at {new Date(result.at).toLocaleString()} · history complete from {new Date(result.complete_from).toLocaleString()} · {result.tasks.length} tasks · {result.events.length} events</p>}</section>
 }
 
+function DependencyGraph({ project, token }: { project: Project; token: string }) {
+  const [graph, setGraph] = useState<any>(); const [error, setError] = useState('')
+  useEffect(() => { teamRequest(`${pp(project.id)}/dependency-graph`, token).then(setGraph).catch(e => setError(displayError(e))) }, [project.id, token])
+  if (error) return <section className="team-surface team-error">{error}</section>
+  if (!graph) return <section className="team-surface team-muted">Loading dependency graph…</section>
+  const critical = new Set(graph.critical_path)
+  return <section className="team-surface"><h3>Dependencies and critical path</h3><p className="team-muted">Critical path: {graph.critical_hours === null ? 'Unavailable because estimates are missing.' : `${graph.critical_hours} hours`}</p>{graph.missing_estimates.length > 0 && <p className="team-note">Missing estimates: {graph.missing_estimates.length}. Add estimates to calculate the complete path.</p>}<div className="team-dependency-list" role="list">{graph.nodes.map((node: any) => <article key={node.id} className={critical.has(node.id) ? 'team-dependency critical' : node.blocked ? 'team-dependency blocked' : 'team-dependency'} role="listitem"><strong>{node.title}</strong><span>{node.status} · {node.estimated_hours === null ? 'Estimate missing' : `${node.estimated_hours} h`}</span>{critical.has(node.id) && <b>Critical path</b>}{node.blocked && <b>Blocked</b>}</article>)}</div><p className="team-muted">Bottlenecks: {graph.bottlenecks.map((id: string) => graph.nodes.find((node: any) => node.id === id)?.title).filter(Boolean).join(', ') || 'None'}</p></section>
+}
+
 function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired: boolean }) {
   const [email, setEmail] = useState('')
   const [sent, setSent] = useState(false)
@@ -341,6 +350,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
             {create && isLead && <section className="team-surface"><h2>New task</h2><TaskForm key={project.id} project={project} tasks={projectTasks} submit={body => action(() => teamRequest(pp(project.id) + '/tasks', token, 'POST', body), () => setCreate(false))} busy={busy} /><button className="team-link" onClick={() => setCreate(false)}>Cancel</button></section>}
             <ProjectBoard project={project} tasks={projectTasks} allProjects={data.projects} open={openTask} action={action} token={token} />
             <HistoricalReplay project={project} token={token} />
+            <DependencyGraph project={project} token={token} />
           </>}
           {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} userEmail={data.me.email ?? data.me.id} lead={isLead} busy={busy} token={token} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
           {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} presence={presence} collab={collab} signal={(kind, target) => socketRef.current?.send(JSON.stringify({ kind, target }))} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}

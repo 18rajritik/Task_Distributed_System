@@ -118,3 +118,7 @@
 .team-health-healthy { color: var(--team-accent); text-transform: capitalize; }
 .team-health-unhealthy { color: #ff8c8c; text-transform: capitalize; }
 .team-health-unknown { color: #f4c76b; text-transform: capitalize; }
+.team-dependency-list { display: grid; gap: 8px; }
+.team-dependency { display: grid; gap: 4px; padding: 10px; border-left: 3px solid var(--team-edge); background: #101c25; }
+.team-dependency.critical { border-left-color: #f4c76b; }
+.team-dependency.blocked { border-left-color: #ff8c8c; }
