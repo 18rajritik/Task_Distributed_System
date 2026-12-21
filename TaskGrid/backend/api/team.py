@@ -1,5 +1,6 @@
 """Collaboration API backed by MongoDB."""
 
+import re
 from datetime import datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -11,6 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
 
 from ..constants import TaskType
 from ..dependencies import DatabaseDependency, SettingsDependency
@@ -34,9 +36,28 @@ class VerifyCode(EmailRequest):
     code: str = Field(pattern=r"^[0-9]{6,10}$")
 
 
+class MergeAccountsRequest(BaseModel):
+    secondary_email: EmailStr
+    primary_code: str = Field(pattern=r"^[0-9]{6,10}$")
+    secondary_code: str = Field(pattern=r"^[0-9]{6,10}$")
+
+
+class MergePreview(BaseModel):
+    primary_email: str
+    secondary_email: str
+    projects: int
+    memberships: int
+    tasks: int
+    messages: int
+    activity: int
+    warning: str
+
+
 class User(BaseModel):
     id: str
     name: str
+    email: str | None = None
+    member_id: str | None = None
 
 
 class Session(BaseModel):
@@ -68,6 +89,13 @@ def auth_request(settings, endpoint, payload):
     return response
 
 
+def verify_fresh_code(settings, email: str, code: str) -> None:
+    response = auth_request(settings, "verify", {"email": email, "token": code, "type": "email"})
+    user = response.json().get("user") or {}
+    if not user.get("email_confirmed_at") or (user.get("email") or "").casefold() != email.casefold():
+        raise HTTPException(401, "Email verification failed")
+
+
 @router.post("/auth/otp")
 def send_code(body: EmailRequest, settings: SettingsDependency) -> dict[str, bool]:
     auth_request(settings, "otp", {"email": body.email, "create_user": True})
@@ -81,11 +109,16 @@ def verify_code(body: VerifyCode, settings: SettingsDependency, db: DatabaseDepe
     email = body.email.casefold()
     if not user.get("email_confirmed_at") or (user.get("email") or "").casefold() != email:
         raise HTTPException(401, "Email verification failed")
-    db.team_users.update_one({"_id": email}, {"$setOnInsert": {"name": email.split("@")[0]}}, upsert=True)
+    db.team_users.update_one(
+        {"_id": email},
+        {"$setOnInsert": {"name": email.split("@")[0], "member_id": uuid4().hex}},
+        upsert=True,
+    )
+    profile = db.team_users.find_one({"_id": email})
     token = token_urlsafe(32)
     expires = utc_now() + timedelta(hours=12)
     db.team_sessions.insert_one(
-        {"_id": digest(token), "user_id": email, "expires_at": expires}
+        {"_id": digest(token), "user_id": email, "member_id": profile.get("member_id"), "expires_at": expires}
     )
     return Session(token=token, expires_at=expires)
 
@@ -102,11 +135,72 @@ def me(
         if session:
             row = db.team_users.find_one({"_id": session["user_id"]})
             if row:
-                return User(id=row["_id"], name=row["name"])
+                return User(id=row["_id"], name=row["name"], email=row["_id"], member_id=row.get("member_id"))
     raise HTTPException(401, "Sign in required", headers={"WWW-Authenticate": "Bearer"})
 
 
 Actor = Annotated[User, Depends(me)]
+
+
+def _merge_preview(db, primary: str, secondary: str) -> MergePreview:
+    projects = memberships = tasks = messages = activity = 0
+    for row in db.team_projects.find({"$or": [{"members.user_id": primary}, {"members.user_id": secondary}]}):
+        projects += 1
+        memberships += sum(1 for item in row.get("members", []) if item.get("user_id") in (primary, secondary))
+        tasks += sum(1 for item in row.get("tasks", []) if item.get("assignee") in (primary, secondary))
+        messages += sum(1 for item in row.get("messages", []) if item.get("author_id") in (primary, secondary))
+        activity += sum(1 for item in row.get("activity", []) if item.get("actor_id") in (primary, secondary))
+    return MergePreview(primary_email=primary, secondary_email=secondary, projects=projects, memberships=memberships, tasks=tasks, messages=messages, activity=activity, warning="This combines the secondary account into the primary account and keeps the primary identity.")
+
+
+@router.post("/account-merge/preview")
+def merge_preview(body: MergeAccountsRequest, actor: Actor, settings: SettingsDependency, db: DatabaseDependency) -> MergePreview:
+    primary = actor.id.casefold()
+    secondary = str(body.secondary_email).casefold()
+    if secondary == primary:
+        raise HTTPException(422, "Choose a different secondary account")
+    verify_fresh_code(settings, primary, body.primary_code)
+    verify_fresh_code(settings, secondary, body.secondary_code)
+    if not db.team_users.find_one({"_id": secondary}):
+        raise HTTPException(404, "Secondary account not found")
+    return _merge_preview(db, primary, secondary)
+
+
+@router.post("/account-merge/confirm")
+def merge_confirm(body: MergeAccountsRequest, actor: Actor, settings: SettingsDependency, db: DatabaseDependency) -> MergePreview:
+    primary = actor.id.casefold()
+    secondary = str(body.secondary_email).casefold()
+    if secondary == primary:
+        raise HTTPException(422, "Choose a different secondary account")
+    verify_fresh_code(settings, primary, body.primary_code)
+    verify_fresh_code(settings, secondary, body.secondary_code)
+    if not db.team_users.find_one({"_id": secondary}):
+        raise HTTPException(404, "Secondary account not found")
+    preview = _merge_preview(db, primary, secondary)
+    primary_user = db.team_users.find_one({"_id": primary})
+    primary_member_id = primary_user.get("member_id") or uuid4().hex
+    for row in db.team_projects.find({"$or": [{"members.user_id": primary}, {"members.user_id": secondary}]}):
+        members = []
+        seen = False
+        lead = False
+        for item in row.get("members", []):
+            if item.get("user_id") not in (primary, secondary):
+                members.append(item)
+                continue
+            lead = lead or item.get("role") == "lead"
+            if not seen:
+                members.append({**item, "user_id": primary, "email": primary, "member_id": primary_member_id, "role": "lead" if lead else item.get("role", "member")})
+                seen = True
+        for item in members:
+            if item.get("user_id") == primary and lead:
+                item["role"] = "lead"
+        tasks = [{**task, "assignee": primary if task.get("assignee") == secondary else task.get("assignee")} for task in row.get("tasks", [])]
+        messages = [{**message, "author_id": primary, "author_name": primary_user.get("name", primary)} if message.get("author_id") == secondary else message for message in row.get("messages", [])]
+        activity = [{**event, "actor_id": primary} if event.get("actor_id") == secondary else event for event in row.get("activity", [])]
+        db.team_projects.update_one({"_id": row["_id"]}, {"$set": {"members": members, "tasks": tasks, "messages": messages, "activity": activity}})
+    db.team_users.update_one({"_id": secondary}, {"$set": {"merged_into": primary, "merged_at": utc_now()}})
+    db.team_merge_audit.insert_one({"primary": primary, "secondary": secondary, "at": utc_now(), "preview": preview.model_dump()})
+    return preview
 
 
 class ProjectInput(BaseModel):
@@ -121,6 +215,8 @@ class Profile(BaseModel):
 
 class Member(Profile):
     user_id: str
+    member_id: str | None = None
+    email: str | None = None
     name: str
     role: Literal["lead", "member"]
 
@@ -140,6 +236,39 @@ class ChatMessage(BaseModel):
 
 class ChatMessageInput(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
+
+
+class CommentInput(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class Comment(BaseModel):
+    id: str
+    project_id: str
+    task_id: str
+    author_id: str
+    author_name: str
+    body: str
+    mention_member_ids: list[str] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+    deleted_at: datetime | None = None
+
+
+class Notification(BaseModel):
+    id: str
+    recipient: str
+    event_id: str
+    kind: str
+    title: str
+    body: str
+    project_id: str | None = None
+    task_id: str | None = None
+    comment_id: str | None = None
+    read_at: datetime | None = None
+    attempts: int = 0
+    dead_letter: bool = False
+    created_at: datetime
 
 
 class InviteInput(BaseModel):
@@ -168,7 +297,7 @@ def project_view(row):
 
 
 def membership(actor, role):
-    return Member(user_id=actor.id, name=actor.name, role=role).model_dump()
+    return Member(user_id=actor.id, member_id=actor.member_id, email=actor.email or actor.id, name=actor.name, role=role).model_dump()
 
 
 def project(db, project_id, actor, lead=False):
@@ -190,6 +319,44 @@ def save(db, row, **changes):
     )
     if not result.matched_count:
         raise HTTPException(409, "Project changed. Reload and retry.")
+
+
+def consume_notification_event(db, event_id: str, project_id: str, event_type: str, payload: dict) -> None:
+    if event_type != "comment.mentioned":
+        return
+    member_id = payload.get("member_id")
+    row = db.team_projects.find_one({"_id": project_id, "members": {"$elemMatch": {"$or": [{"member_id": member_id}, {"user_id": member_id}]}}})
+    if not row:
+        return
+    member = next((item for item in row.get("members", []) if item.get("member_id") == member_id or item.get("user_id") == member_id), None)
+    recipient = member.get("user_id") if member else None
+    if not recipient:
+        return
+    now = utc_now()
+    notification = {"_id": uuid4().hex, "id": uuid4().hex, "recipient": recipient, "event_id": event_id, "kind": "mention", "title": "You were mentioned", "body": "You were mentioned in a task comment.", "project_id": project_id, "task_id": payload.get("task_id"), "comment_id": payload.get("comment_id"), "read_at": None, "attempts": 1, "dead_letter": False, "created_at": now}
+    try:
+        db.team_notifications.insert_one(notification)
+    except DuplicateKeyError:
+        # The unique (recipient, event_id) index makes redelivery idempotent.
+        return
+
+
+def append_event(db, *, project_id: str, entity_id: str, actor_id: str, event_type: str, payload: dict, event_id: str | None = None) -> str:
+    event_id = event_id or uuid4().hex
+    db.team_events.insert_one({"_id": event_id, "event_id": event_id, "schema_version": 1, "project_id": project_id, "entity_id": entity_id, "actor_id": actor_id, "event_type": event_type, "at": utc_now(), "payload": payload})
+    consume_notification_event(db, event_id, project_id, event_type, payload)
+    return event_id
+
+
+def mention_ids(row: dict, body: str) -> list[str]:
+    tokens = {token.casefold() for token in re.findall(r"@([A-Za-z0-9_.-]+)", body)}
+    result = []
+    for member in row.get("members", []):
+        email = (member.get("email") or member.get("user_id") or "").split("@", 1)[0].casefold()
+        name = re.sub(r"[^a-z0-9]", "", member.get("name", "").casefold())
+        if any(token == email or token == name for token in tokens):
+            result.append(member.get("member_id") or member.get("user_id"))
+    return list(dict.fromkeys(result))
 
 
 @router.post("/projects", status_code=201)
@@ -535,6 +702,99 @@ def activity(project_id: str, actor: Actor, db: DatabaseDependency) -> list[Acti
         Activity.model_validate(item)
         for item in reversed(project(db, project_id, actor)["activity"])
     ]
+
+
+def comment_row(db, project_id: str, task_id: str, actor: User) -> dict:
+    row = project(db, project_id, actor)
+    find_task(row, task_id)
+    return row
+
+
+@router.get(PROJECT + "/tasks/{task_id}/comments")
+def list_comments(project_id: str, task_id: str, actor: Actor, db: DatabaseDependency) -> list[Comment]:
+    comment_row(db, project_id, task_id, actor)
+    return [Comment.model_validate(item) for item in db.team_comments.find({"project_id": project_id, "task_id": task_id, "deleted_at": None}).sort("created_at", 1)]
+
+
+@router.post(PROJECT + "/tasks/{task_id}/comments", status_code=201)
+def create_comment(project_id: str, task_id: str, body: CommentInput, actor: Actor, db: DatabaseDependency) -> Comment:
+    row = comment_row(db, project_id, task_id, actor)
+    now = utc_now()
+    item = Comment(id=uuid4().hex, project_id=project_id, task_id=task_id, author_id=actor.id, author_name=actor.name, body=body.body.strip(), mention_member_ids=mention_ids(row, body.body), created_at=now, updated_at=now)
+    if not item.body:
+        raise HTTPException(422, "Comment cannot be empty")
+    append_event(db, project_id=project_id, entity_id=item.id, actor_id=actor.id, event_type="comment.created", payload=item.model_dump(mode="json"))
+    db.team_comments.insert_one(item.model_dump())
+    for member_id in item.mention_member_ids:
+        append_event(db, project_id=project_id, entity_id=item.id, actor_id=actor.id, event_type="comment.mentioned", payload={"member_id": member_id, "comment_id": item.id})
+    return item
+
+
+@router.put(PROJECT + "/tasks/{task_id}/comments/{comment_id}")
+def edit_comment(project_id: str, task_id: str, comment_id: str, body: CommentInput, actor: Actor, db: DatabaseDependency) -> Comment:
+    row = comment_row(db, project_id, task_id, actor)
+    item = db.team_comments.find_one({"_id": comment_id, "project_id": project_id, "task_id": task_id, "deleted_at": None})
+    if not item:
+        raise HTTPException(404, "Comment not found")
+    is_lead = any(member.get("user_id") == actor.id and member.get("role") == "lead" for member in row.get("members", []))
+    if item["author_id"] != actor.id and not is_lead:
+        raise HTTPException(403, "Only the author or a project lead can edit this comment")
+    new_mentions = mention_ids(row, body.body)
+    append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.edited", payload={"body": body.body, "mention_member_ids": new_mentions})
+    db.team_comments.update_one({"_id": comment_id}, {"$set": {"body": body.body.strip(), "mention_member_ids": new_mentions, "updated_at": utc_now()}})
+    for member_id in set(new_mentions) - set(item.get("mention_member_ids", [])):
+        append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.mentioned", payload={"member_id": member_id, "comment_id": comment_id})
+    return Comment.model_validate(db.team_comments.find_one({"_id": comment_id}))
+
+
+@router.delete(PROJECT + "/tasks/{task_id}/comments/{comment_id}")
+def delete_comment(project_id: str, task_id: str, comment_id: str, actor: Actor, db: DatabaseDependency) -> dict[str, bool]:
+    row = comment_row(db, project_id, task_id, actor)
+    item = db.team_comments.find_one({"_id": comment_id, "project_id": project_id, "task_id": task_id, "deleted_at": None})
+    if not item:
+        raise HTTPException(404, "Comment not found")
+    is_lead = any(member.get("user_id") == actor.id and member.get("role") == "lead" for member in row.get("members", []))
+    if item["author_id"] != actor.id and not is_lead:
+        raise HTTPException(403, "Only the author or a project lead can delete this comment")
+    append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.deleted", payload={"comment_id": comment_id})
+    db.team_comments.update_one({"_id": comment_id}, {"$set": {"deleted_at": utc_now(), "updated_at": utc_now()}})
+    return {"deleted": True}
+
+
+@router.get("/notifications")
+def notifications(actor: Actor, db: DatabaseDependency, limit: int = 50, skip: int = 0) -> list[Notification]:
+    limit = min(max(limit, 1), 100)
+    rows = db.team_notifications.find({"recipient": actor.id, "dead_letter": False}).sort("created_at", -1).skip(max(skip, 0)).limit(limit)
+    return [Notification.model_validate(item) for item in rows]
+
+
+@router.get("/notifications/unread-count")
+def unread_notification_count(actor: Actor, db: DatabaseDependency) -> dict[str, int]:
+    return {"count": db.team_notifications.count_documents({"recipient": actor.id, "read_at": None, "dead_letter": False})}
+
+
+@router.post("/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: str, actor: Actor, db: DatabaseDependency) -> Notification:
+    row = db.team_notifications.find_one_and_update({"_id": notification_id, "recipient": actor.id, "dead_letter": False}, {"$set": {"read_at": utc_now()}})
+    if not row:
+        raise HTTPException(404, "Notification not found")
+    row["read_at"] = db.team_notifications.find_one({"_id": notification_id})["read_at"]
+    return Notification.model_validate(row)
+
+
+@router.post("/notifications/{notification_id}/unread")
+def mark_notification_unread(notification_id: str, actor: Actor, db: DatabaseDependency) -> Notification:
+    row = db.team_notifications.find_one_and_update({"_id": notification_id, "recipient": actor.id, "dead_letter": False}, {"$set": {"read_at": None}})
+    if not row:
+        raise HTTPException(404, "Notification not found")
+    row["read_at"] = None
+    return Notification.model_validate(row)
+
+
+@router.post("/notifications/read-all")
+def mark_all_notifications_read(actor: Actor, db: DatabaseDependency) -> dict[str, int]:
+    result = db.team_notifications.update_many({"recipient": actor.id, "read_at": None, "dead_letter": False}, {"$set": {"read_at": utc_now()}})
+    return {"updated": result.modified_count}
 
 
 @router.get(PROJECT + "/messages")

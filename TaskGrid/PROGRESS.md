@@ -1,0 +1,104 @@
+# TaskGrid implementation progress
+
+## Current run
+
+This file tracks the implementation of the full distributed-systems roadmap. Existing changes are preserved and new work is kept buildable.
+
+### Complete or substantially implemented
+
+- Team chat with project membership authorization
+- Duplicate membership protection and member-capacity editing
+- Human, compute, and hybrid team task types
+- Team-task to worker-job linking
+- Compute run, execution, retry, and cancel endpoints
+- Task version fields and stale-update rejection
+- Board search, priority filters, drag-and-drop movement, and progress bar
+- Existing worker heartbeats, task leases, retries, stale-result rejection, Redis dashboard events, and monitoring WebSocket
+
+### Partial
+
+- Execution state is linked to compute jobs but team-task status synchronization and a full execution timeline still need completion.
+- Docker currently has one API service; replica/load-balancer deployment needs a dedicated Compose profile and Nginx configuration.
+- Scheduler status is persisted, but leader election and fencing are not yet integrated into the scheduler loop.
+- Team screens still use polling; authenticated project collaboration WebSockets and presence are not yet wired.
+
+### Not yet implemented
+
+- Durable notification queue and dead-letter processing
+- Task comments and mentions
+- Historical board replay
+- Dependency graph and critical-path UI
+- Project templates
+- Full System Health page and demo fault controls
+- Complete distributed failure test suite
+- Final architecture/demo documentation
+
+## Decisions
+
+- Existing team tasks remain human tasks by default.
+- MongoDB remains the source of truth; Redis Pub/Sub is transient transport.
+- Compute workloads remain allowlisted and are never arbitrary user code.
+- Existing project data is not deleted or rewritten destructively.
+
+## Step 1: member identity and account merge
+
+### Complete
+
+- Added additive, repeat-safe `backend/migrations/team_member_ids.py`.
+- New users receive a stable internal `member_id` while legacy email `user_id` remains compatible.
+- Member responses include email and stable member ID where available.
+- Added server-side merge preview and confirm routes.
+- Both primary and secondary accounts require fresh email-code verification.
+- Merge rejects self-merges and unknown secondary accounts.
+- Merge preserves lead role when either account is a lead.
+- Tasks, memberships, chat messages and activity actor ownership are rewritten to the primary account.
+- Merge retries are safe through a stable resulting identity and an audit record in `team_merge_audit`.
+- Frontend workload cards show member name and email and include the real merge preview/confirm flow.
+
+### Validation
+
+- Backend compilation: passed.
+- Ruff: passed.
+- Frontend production build: passed.
+- Full backend pytest could not be run in the local Python environment because of the existing `source code string cannot contain null bytes` dependency error.
+
+## Step 2: event log and task comments
+
+### Complete
+
+- Added `team_events` as an append-only collection with event ID, schema version, project/entity IDs, actor, type, timestamp and payload.
+- Added indexes for project event history and unique event IDs.
+- Added `team_comments` as a separate collection with task/project ownership, author, mentions, timestamps and soft deletion.
+- Added comment list/create/edit/delete routes with project membership checks.
+- Only comment authors or project leads can edit/delete comments.
+- Server-side mention parsing resolves only members of the project to stable member IDs.
+- Mention events are emitted only for newly added mentions during an edit.
+- Added a safe plain-text comment renderer; user HTML is never injected into the DOM.
+- Added task-detail comments with loading, empty and error states.
+
+### Partial
+
+- Event writes are performed before the associated comment mutation. MongoDB transaction wiring is not enabled in the current standalone/mongomock-compatible setup, so production replica-set transaction support remains a manual follow-up.
+- @mention autocomplete is not yet implemented; the UI provides a server-validated `@name` input hint.
+
+## Step 3: notifications
+
+### Complete
+
+- Added `team_notifications` with a unique `(recipient, event_id)` index for idempotent delivery.
+- Added mention-event consumption that creates one notification per recipient/event pair.
+- Added notification list pagination, unread count, mark-read, mark-unread and mark-all-read routes.
+- Server routes only return or mutate notifications owned by the authenticated user.
+- Added notification bell and unread count to the team header.
+- Added notification center with read/unread actions and loading through real backend routes.
+
+### Partial
+
+- Mention delivery is synchronous from the event writer in this step. Retry/backoff and dead-letter worker processing are not yet implemented; the unique index prevents duplicates.
+- Assignment, reassignment, deadline and compute-result notification producers are not yet wired because those team-domain events are not yet exposed consistently.
+## Step 4 — Project WebSocket presence
+
+- Added an authenticated `/ws/team/{project_id}` endpoint. It validates the existing team session and project membership, closes unauthorized or expired sessions, and does not log session tokens.
+- Added Redis-backed presence keys with a short TTL, snapshots, and presence publish events so presence survives across backend replicas. MongoDB remains the membership source of truth.
+- Added frontend chat presence with online/last-seen labels, automatic reconnect with exponential backoff, and snapshot replacement to avoid duplicate state.
+- Validation: backend lint/compile and frontend build are being run for this step. The browser UI currently consumes presence snapshots; richer viewing/editing/typing events are planned for the collaboration phase.

@@ -2,9 +2,9 @@ import { API } from './api'
 
 export const statuses = ['To Do', 'In Progress', 'In Review', 'Done'] as const
 export type Status = typeof statuses[number]
-export interface User { id: string; name: string }
+export interface User { id: string; name: string; email?: string; member_id?: string }
 export interface Session { token: string; expires_at: string }
-export interface Member { user_id: string; name: string; role: 'lead' | 'member'; capacity: number | null; skills: string[] }
+export interface Member { user_id: string; member_id?: string; email?: string; name: string; role: 'lead' | 'member'; capacity: number | null; skills: string[] }
 export interface Project { id: string; name: string; timezone: string; members: Member[] }
 export interface Invite { id: string; project_id: string; project_name: string }
 export interface TaskInput {
@@ -29,6 +29,8 @@ export interface Activity { actor_id: string; task_id: string; at: string; chang
 export interface Candidate { user_id: string; name: string; remaining_hours: number | null; reason: string }
 export interface Suggestion { candidates: Candidate[]; recommended: Candidate | null; message: string }
 export interface ChatMessage { id: string; author_id: string; author_name: string; body: string; created_at: string }
+export interface TaskComment { id: string; project_id: string; task_id: string; author_id: string; author_name: string; body: string; mention_member_ids: string[]; created_at: string; updated_at: string; deleted_at?: string | null }
+export interface Notification { id: string; recipient: string; event_id: string; kind: string; title: string; body: string; project_id?: string | null; task_id?: string | null; comment_id?: string | null; read_at?: string | null; attempts: number; dead_letter: boolean; created_at: string }
 
 export class TeamError extends Error {
   constructor(public readonly status: number, message: string) { super(message) }

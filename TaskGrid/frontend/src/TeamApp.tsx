@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertTriangle, Boxes, CalendarDays, CheckCircle2, ChevronRight, CircleAlert, ClipboardList, Clock3, LayoutGrid, LogOut, MessageCircle, RefreshCw, Send, Users } from 'lucide-react'
-import { statuses, TeamError, teamRequest, weekStart, type Activity, type ChatMessage, type Invite, type Project, type Session, type Status, type Suggestion, type Task, type TaskInput, type User } from './teamApi'
+import { statuses, TeamError, teamRequest, weekStart, type Activity, type ChatMessage, type Invite, type Notification, type Project, type Session, type Status, type Suggestion, type Task, type TaskComment, type TaskInput, type User } from './teamApi'
 import './team.css'
 import './chat.css'
 
@@ -20,7 +20,7 @@ const readSession = (): Session | null => {
   catch { return null }
 }
 
-function Chat({ project, messages, loading, send }: { project: Project; messages: ChatMessage[]; loading: boolean; send: (body: string) => Promise<void> }) {
+function Chat({ project, messages, loading, presence, send }: { project: Project; messages: ChatMessage[]; loading: boolean; presence: Record<string, string>; send: (body: string) => Promise<void> }) {
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   async function submit(e: FormEvent) {
@@ -31,7 +31,7 @@ function Chat({ project, messages, loading, send }: { project: Project; messages
     try { await send(value); setBody('') } finally { setBusy(false) }
   }
   return <section className="team-surface team-chat" aria-label={`${project.name} team chat`}>
-    <header className="team-board-head"><div><h2>Team chat</h2><p className="team-muted">A private conversation for {project.name} members.</p></div><span className="team-pill">{project.members.length} members</span></header>
+    <header className="team-board-head"><div><h2>Team chat</h2><p className="team-muted">A private conversation for {project.name} members.</p><div className="team-presence-list" aria-label="Team presence">{project.members.map(member => { const memberId = member.member_id ?? member.user_id; const seen = presence[memberId]; return <span key={memberId} className={seen ? 'online' : ''}><i aria-hidden="true" />{member.name}: {seen ? `online · ${new Date(seen).toLocaleTimeString()}` : 'offline'}</span> })}</div></div><span className="team-pill">{Object.keys(presence).length}/{project.members.length} online</span></header>
     <div className="team-chat-list" role="log" aria-live="polite" aria-label="Project messages">
       {loading && <p className="team-muted">Loading messages…</p>}
       {!loading && !messages.length && <p className="team-empty">No messages yet. Start the conversation with your team.</p>}
@@ -39,6 +39,10 @@ function Chat({ project, messages, loading, send }: { project: Project; messages
     </div>
     <form className="team-chat-compose" onSubmit={submit}><label className="sr-only" htmlFor="team-chat-message">Message</label><textarea id="team-chat-message" value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={2} placeholder="Write a message to your team…" required /><button className="team-primary" disabled={busy || !body.trim()}><Send size={15} />{busy ? 'Sending…' : 'Send'}</button></form>
   </section>
+}
+
+function NotificationCenter({ items, close, markRead, markUnread, readAll }: { items: Notification[]; close: () => void; markRead: (id: string) => Promise<void>; markUnread: (id: string) => Promise<void>; readAll: () => Promise<void> }) {
+  return <aside className="notification-center" aria-label="Notifications"><header><strong>Notifications</strong><button onClick={close} aria-label="Close notifications">×</button></header>{items.length === 0 && <p className="team-empty">No notifications yet.</p>}{items.map(item => <article className={item.read_at ? 'notification read' : 'notification'} key={item.id}><strong>{item.title}</strong><p>{item.body}</p><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time><button onClick={() => void (item.read_at ? markUnread(item.id) : markRead(item.id))}>{item.read_at ? 'Mark unread' : 'Mark read'}</button></article>)}{items.length > 0 && <button className="team-link" onClick={() => void readAll()}>Mark all read</button>}</aside>
 }
 
 function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired: boolean }) {
@@ -116,7 +120,11 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
   const [inviteSent, setInviteSent] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [presence, setPresence] = useState<Record<string, string>>({})
   const [chatLoading, setChatLoading] = useState(false)
+  const [notifications, setNotifications] = useState<Notification[]>([])
+  const [unreadNotifications, setUnreadNotifications] = useState(0)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [conflict, setConflict] = useState(false)
   const refreshGeneration = useRef(0)
   const errorAlert = useRef<HTMLDivElement>(null)
@@ -134,17 +142,42 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
     finally { setChatLoading(false) }
   }, [project?.id, token, signOut])
   useEffect(() => { if (screen === 'Chat') void loadMessages() }, [screen, loadMessages, revision])
+  useEffect(() => {
+    if (!project || screen !== 'Chat') { setPresence({}); return }
+    let socket: WebSocket | undefined
+    let retry = 1000
+    let stopped = false
+    let timer: number | undefined
+    const connect = () => {
+      if (stopped) return
+      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
+      socket = new WebSocket(`${protocol}://${window.location.host}/ws/team/${encodeURIComponent(project.id)}?token=${encodeURIComponent(token)}`)
+      socket.onopen = () => { retry = 1000; void loadMessages() }
+      socket.onmessage = event => {
+        try {
+          const value = JSON.parse(event.data) as { event_type?: string; members?: Array<{ member_id: string; last_seen: string }> }
+          if (value.event_type === 'presence.snapshot' && value.members) setPresence(Object.fromEntries(value.members.map(member => [member.member_id, member.last_seen])))
+        } catch { /* Ignore malformed events and keep the last valid snapshot. */ }
+      }
+      socket.onclose = () => { if (!stopped) { timer = window.setTimeout(connect, retry); retry = Math.min(retry * 2, 15000) } }
+      socket.onerror = () => socket?.close()
+    }
+    connect()
+    return () => { stopped = true; if (timer) window.clearTimeout(timer); socket?.close(); setPresence({}) }
+  }, [project?.id, screen, token, loadMessages])
 
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current
     try {
-      const [me, projects, invites, mine] = await Promise.all([
+      const [me, projects, invites, mine, notificationItems, unread] = await Promise.all([
         teamRequest<User>('/auth/me', token), teamRequest<Project[]>('/projects', token),
         teamRequest<Invite[]>('/invitations', token), teamRequest<Task[]>('/my-work', token),
+        teamRequest<Notification[]>('/notifications?limit=20', token), teamRequest<{ count: number }>('/notifications/unread-count', token),
       ])
       const tasks = (await Promise.all(projects.map(p => teamRequest<Task[]>(pp(p.id) + '/tasks', token)))).flat()
       if (generation !== refreshGeneration.current) return
       setData({ me, projects, invites, mine, tasks })
+      setNotifications(notificationItems); setUnreadNotifications(unread.count)
       setError('')
       setRevision(r => r + 1)
     } catch (err) {
@@ -229,7 +262,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
       <header className="team-top">
         <button className="mobile-menu" aria-label="Toggle navigation" aria-expanded={navOpen} aria-controls="team-sidebar" onClick={() => setNavOpen(!navOpen)}>Menu</button>
         <span className="team-breadcrumb">Workspace <ChevronRight size={14} /> {screen}</span>
-        <div className="team-top-user"><span>{data?.me.name}</span><small>Session ends {new Date(session.expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small></div>
+        <div className="team-top-notifications"><button className="notification-bell" aria-label={`${unreadNotifications} unread notifications`} onClick={() => setNotificationsOpen(value => !value)}>🔔{unreadNotifications > 0 && <span>{unreadNotifications}</span>}</button>{notificationsOpen && <NotificationCenter items={notifications} close={() => setNotificationsOpen(false)} markRead={async id => { await teamRequest('/notifications/' + encodeURIComponent(id) + '/read', token, 'POST'); await refresh() }} markUnread={async id => { await teamRequest('/notifications/' + encodeURIComponent(id) + '/unread', token, 'POST'); await refresh() }} readAll={async () => { await teamRequest('/notifications/read-all', token, 'POST'); await refresh() }} />}</div><div className="team-top-user"><span>{data?.me.name}</span><small>Session ends {new Date(session.expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small></div>
         <button onClick={() => signOut()}><LogOut size={15} /> Sign out</button>
       </header>
       <main className="team-page">
@@ -285,8 +318,8 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
             {create && isLead && <section className="team-surface"><h2>New task</h2><TaskForm key={project.id} project={project} tasks={projectTasks} submit={body => action(() => teamRequest(pp(project.id) + '/tasks', token, 'POST', body), () => setCreate(false))} busy={busy} /><button className="team-link" onClick={() => setCreate(false)}>Cancel</button></section>}
             <ProjectBoard project={project} tasks={projectTasks} allProjects={data.projects} open={openTask} action={action} token={token} />
           </>}
-          {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} lead={isLead} busy={busy} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
-          {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
+          {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} userEmail={data.me.email ?? data.me.id} lead={isLead} busy={busy} token={token} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
+          {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} presence={presence} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
           {screen === 'Deadlines' && <Deadlines data={data} open={openTask} />}
           {project && screen === 'Activity' && !selected && <section className="team-surface"><h2>Project activity</h2><History events={activity} project={project} tasks={projectTasks} error={activityError} loading={activityLoading} retry={refresh} /></section>}
           {selected && selectedProject && <TaskDetail key={selected.id} task={selected} project={selectedProject} tasks={data.tasks.filter(t => t.project_id === selectedProject.id)} user={data.me}
@@ -408,11 +441,18 @@ function TaskDetail({ task, project, tasks, user, token, close, events, activity
   const assignee = project.members.find(m => m.user_id === task.assignee)
   const [suggestion, setSuggestion] = useState<Suggestion>()
   const [edit, setEdit] = useState(false)
+  const [comments, setComments] = useState<TaskComment[]>([])
+  const [commentBody, setCommentBody] = useState('')
+  const [commentsLoading, setCommentsLoading] = useState(true)
+  const [commentsError, setCommentsError] = useState('')
   useEffect(() => {
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [close])
+  useEffect(() => { let alive = true; setCommentsLoading(true); teamRequest<TaskComment[]>(tp(task) + '/comments', token).then(value => { if (alive) setComments(value) }).catch(error => { if (alive) setCommentsError(error instanceof Error ? error.message : 'Unable to load comments') }).finally(() => { if (alive) setCommentsLoading(false) }); return () => { alive = false } }, [task.id, token])
+  async function addComment(e: FormEvent) { e.preventDefault(); const body = commentBody.trim(); if (!body) return; await action(async () => { const item = await teamRequest<TaskComment>(tp(task) + '/comments', token, 'POST', { body }); setComments(old => [...old, item]); setCommentBody('') }) }
+  async function removeComment(id: string) { await action(async () => { await teamRequest(tp(task) + '/comments/' + encodeURIComponent(id), token, 'DELETE'); setComments(old => old.filter(comment => comment.id !== id)) }) }
   return <section className="team-surface team-detail" id="team-task-detail" tabIndex={-1} aria-label="Task details">
     <header className="team-board-head"><div><p className="team-muted">{project.name}</p><h2>{task.title}</h2></div><button onClick={close}>Close details</button></header>
     <p>{task.description || 'No description.'}</p>
@@ -439,6 +479,7 @@ function TaskDetail({ task, project, tasks, user, token, close, events, activity
     </div>}
 
     {edit && <TaskForm key={JSON.stringify(bodyOf(task))} task={task} project={project} tasks={tasks} busy={busy} submit={body => void action(() => teamRequest(tp(task), token, 'PUT', body), () => setEdit(false))} />}
+    <section className="team-comments"><h3>Comments</h3>{commentsError && <div className="team-error" role="alert">{commentsError}</div>}{commentsLoading && <p className="team-muted" role="status">Loading comments…</p>}{!commentsLoading && !comments.length && <p className="team-empty">No comments yet. Mention a teammate with @name.</p>}{comments.map(comment => <article className="team-comment" key={comment.id}><div className="team-chat-avatar" aria-hidden="true">{comment.author_name.slice(0, 1).toUpperCase()}</div><div><div className="team-chat-meta"><strong>{comment.author_name}</strong><time dateTime={comment.created_at}>{new Date(comment.created_at).toLocaleString()}</time></div><p>{comment.body}</p>{comment.author_id === user.id && <button className="team-link" onClick={() => void removeComment(comment.id)}>Delete</button>}</div></article>)}<form className="team-chat-compose" onSubmit={addComment}><label className="sr-only" htmlFor="task-comment">Comment</label><textarea id="task-comment" value={commentBody} onChange={e => setCommentBody(e.target.value)} rows={3} maxLength={4000} placeholder="Write a comment. Use @name to mention a project member…" required /><button className="team-primary" disabled={!commentBody.trim()}>Comment</button></form></section>
     {lead && !task.assignee && suggestion && <section className="team-note">
       <h3>Assignment suggestion</h3><p>{suggestion.message}</p>
       {suggestion.recommended && <p><strong>{suggestion.recommended.name}</strong> &middot; {suggestion.recommended.reason}</p>}
@@ -467,7 +508,7 @@ function History({ project, tasks, events, error, loading, retry }: { project: P
   })}</ul>
 }
 
-function Workload({ project, tasks, userId, lead, busy, update }: { project: Project; tasks: Task[]; userId: string; lead: boolean; busy: boolean; update: (id: string, body: { capacity: number | null; skills: string[] }) => Promise<void> }) {
+function Workload({ project, tasks, userId, userEmail, lead, busy, token, update }: { project: Project; tasks: Task[]; userId: string; userEmail: string; lead: boolean; busy: boolean; token: string; update: (id: string, body: { capacity: number | null; skills: string[] }) => Promise<void> }) {
   const [date, setDate] = useState(() => weekStart(new Date(), project.timezone))
   const dateValue = date ? new Date(date + 'T12:00:00Z') : null
   if (dateValue) dateValue.setUTCDate(dateValue.getUTCDate() - (dateValue.getUTCDay() + 6) % 7)
@@ -482,7 +523,7 @@ function Workload({ project, tasks, userId, lead, busy, update }: { project: Pro
       const utilization = m.capacity === null || m.capacity === 0 ? null : assigned / m.capacity * 100
       const loadTone = utilization === null ? 'unknown' : utilization > 100 ? 'over' : utilization >= 80 ? 'warn' : 'good'
       const hours = (n: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(n) + ' h'
-      return <article key={m.user_id} className="team-member"><div className="team-member-heading"><div className="team-chat-avatar" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</div><h3>{m.name}</h3></div>
+      return <article key={m.user_id} className="team-member"><div className="team-member-heading"><div className="team-chat-avatar" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</div><div><h3>{m.name}</h3><small className="team-muted">{m.email ?? m.user_id}</small></div></div>
         <dl><dt>Assigned</dt><dd>{unknown ? 'Unknown (' + hours(assigned) + ' estimated)' : hours(assigned)}</dd>
         <dt>Weekly capacity</dt><dd>{m.capacity === null ? 'Unknown' : hours(m.capacity)}</dd>
         <dt>Remaining</dt><dd>{unknown || m.capacity === null ? 'Unknown' : hours(m.capacity - assigned)}</dd>
@@ -500,7 +541,25 @@ function Workload({ project, tasks, userId, lead, busy, update }: { project: Pro
         </form></details>}
       </article>
     })}</div>
+    <MergeAccount token={token} email={userEmail} />
   </section>
+}
+
+function MergeAccount({ token, email }: { token: string; email: string }) {
+  const [open, setOpen] = useState(false)
+  const [secondary, setSecondary] = useState('')
+  const [primaryCode, setPrimaryCode] = useState('')
+  const [secondaryCode, setSecondaryCode] = useState('')
+  const [preview, setPreview] = useState<any>(null)
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit(path: string) {
+    setBusy(true); setMessage('')
+    try { const result = await teamRequest<any>('/account-merge/' + path, token, 'POST', { secondary_email: secondary, primary_code: primaryCode, secondary_code: secondaryCode }); setPreview(result); setMessage(path === 'preview' ? 'Preview ready. Confirm only after checking the summary.' : 'Accounts merged successfully. Refresh to load the updated membership.') }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to merge accounts') }
+    finally { setBusy(false) }
+  }
+  return <details className="team-merge" open={open} onToggle={event => setOpen((event.currentTarget as HTMLDetailsElement).open)}><summary>Merge another account into {email}</summary><p className="team-muted">Both accounts must verify a fresh email code. Names are never used to identify accounts.</p><form className="team-form" onSubmit={e => { e.preventDefault(); void submit('preview') }}><label>Secondary account email<input type="email" value={secondary} onChange={e => setSecondary(e.target.value)} required /></label><label>Your fresh email code<input inputMode="numeric" value={primaryCode} onChange={e => setPrimaryCode(e.target.value)} pattern="[0-9]{6,10}" required /></label><label>Secondary account fresh code<input inputMode="numeric" value={secondaryCode} onChange={e => setSecondaryCode(e.target.value)} pattern="[0-9]{6,10}" required /></label><button disabled={busy}>{busy ? 'Checking…' : 'Preview merge'}</button></form>{preview && <div className="team-note"><strong>Merge preview</strong><span>{preview.projects} projects · {preview.memberships} memberships · {preview.tasks} tasks · {preview.messages} messages · {preview.activity} activity records</span><button className="team-primary" disabled={busy} onClick={() => void submit('confirm')}>Confirm merge</button></div>}{message && <p className="team-note" role="status">{message}</p>}</details>
 }
 
 function Deadlines({ data, open }: { data: Data; open: (id: string) => void }) {
