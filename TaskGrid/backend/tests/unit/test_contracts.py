@@ -29,7 +29,7 @@ def test_redis_platform_placeholder_rejected_in_production():
         Settings(
             _env_file=None,
             app_env="production",
-            internal_api_key="a" * 32,
+            internal_api_key="test-production-key-with-enough-entropy-1234",
             redis_url="redis://<render_key_value_internal_host>:6379/0",
             celery_result_backend="redis://<render_key_value_internal_host>:6379/1",
         )
