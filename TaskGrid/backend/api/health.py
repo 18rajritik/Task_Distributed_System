@@ -19,6 +19,13 @@ class Readiness(BaseModel):
     dependencies: dict[str, Literal["up", "down"]]
 
 
+@router.get("/")
+def service_root() -> dict[str, str]:
+    """Return a lightweight response for platform probes and humans."""
+
+    return {"status": "ok", "service": "TaskGrid API"}
+
+
 @router.get("/health/live")
 def liveness() -> Liveness:
     return Liveness()

@@ -101,6 +101,15 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Production requires a unique internal API key of at least 32 characters"
             )
+        if self.app_env == "production" and any(
+            marker in url.lower()
+            for url in (self.redis_url, self.celery_result_backend)
+            for marker in ("<", ">", "render_key_value_internal_host", "your-", "replace-")
+        ):
+            raise ValueError(
+                "Production requires real Redis URLs; replace the platform placeholder "
+                "in REDIS_URL and CELERY_RESULT_BACKEND"
+            )
         return self
 
 
