@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     internal_api_key: SecretStr = SecretStr(LOCAL_SECRET)
     websocket_auth_token: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    health_admin_emails: str = ""
 
     @model_validator(mode="after")
     def validate_deployment(self) -> "Settings":

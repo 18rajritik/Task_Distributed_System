@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from redis.exceptions import RedisError
 
 from .api.benchmarks import router as benchmarks_router
 from .api.health import router as health_router
@@ -68,15 +69,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         pools = await run_in_threadpool(DatabaseResources, settings)
         sampler = None
+        instance_id = str(uuid4())
+        heartbeat = None
         try:
             app.state.resources = pools
             await run_in_threadpool(pools.check_mongodb)
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
+            heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
             yield
         finally:
             if sampler is not None:
                 sampler.cancel()
                 await asyncio.gather(sampler, return_exceptions=True)
+            if heartbeat is not None:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+            try:
+                pools.redis.delete(f"taskgrid:backend-instance:{instance_id}")
+            except RedisError:
+                pass
             await run_in_threadpool(pools.close)
             app.state.resources = None
 
@@ -130,6 +141,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     return app
+
+
+async def _instance_heartbeat(pools: DatabaseResources, instance_id: str) -> None:
+    while True:
+        await run_in_threadpool(pools.redis.setex, f"taskgrid:backend-instance:{instance_id}", 15, utc_now().isoformat())
+        await asyncio.sleep(5)
 
 
 async def _sample_metrics(pools: DatabaseResources, settings: Settings) -> None:

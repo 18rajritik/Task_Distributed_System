@@ -15,7 +15,7 @@ from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
 
 from ..constants import TaskType
-from ..dependencies import DatabaseDependency, SettingsDependency
+from ..dependencies import DatabaseDependency, ResourcesDependency, SettingsDependency
 from ..models.task import TaskSubmission
 from ..services.task_service import TaskServiceDependency
 from ..utils.datetime_utils import utc_now
@@ -65,8 +65,52 @@ class Session(BaseModel):
     expires_at: datetime
 
 
+class HealthState(BaseModel):
+    status: Literal["healthy", "unhealthy", "unknown"]
+    detail: str | None = None
+
+
+class SystemHealth(BaseModel):
+    instances: list[dict]
+    leader: HealthState
+    queue_length: HealthState
+    workers: HealthState
+    redis: HealthState
+    mongodb: HealthState
+    websocket_connections: HealthState
+    failures: list[dict]
+    recoveries: list[dict]
+
+
 def digest(token):
     return sha256(token.encode()).hexdigest()
+
+
+def _team_actor(db, credentials):
+    if credentials is None:
+        raise HTTPException(401, "Sign in required")
+    row = db.team_sessions.find_one({"_id": digest(credentials.credentials), "expires_at": {"$gt": utc_now()}})
+    if not row:
+        raise HTTPException(401, "Sign in required")
+    return db.team_users.find_one({"_id": row["user_id"]})
+
+
+@router.get("/system-health", response_model=SystemHealth)
+def system_health(db: DatabaseDependency, pools: ResourcesDependency, settings: SettingsDependency, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> SystemHealth:
+    actor = _team_actor(db, auth)
+    admins = {email.strip().lower() for email in settings.health_admin_emails.split(",") if email.strip()}
+    if not actor or (actor.get("email") or actor.get("_id", "")).lower() not in admins:
+        raise HTTPException(403, "Administrator permission required")
+    now = utc_now()
+    instances = []
+    for key in pools.redis.scan_iter(match="taskgrid:backend-instance:*"):
+        instance_id = key.decode().rsplit(":", 1)[-1] if isinstance(key, bytes) else key.rsplit(":", 1)[-1]
+        value = pools.redis.get(key)
+        instances.append({"id": instance_id, "last_heartbeat": value.decode() if isinstance(value, bytes) else value, "status": "healthy"})
+    mongo = pools.check_mongodb()
+    redis = pools.check_redis()
+    workers = db.workers.count_documents({"last_heartbeat": {"$gte": now - timedelta(seconds=settings.worker_timeout_seconds)}})
+    return SystemHealth(instances=instances, leader=HealthState(status="unknown", detail="Scheduler leadership is not exposed by the current scheduler process"), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
 
 
 def auth_request(settings, endpoint, payload):

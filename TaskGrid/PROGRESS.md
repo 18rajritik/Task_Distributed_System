@@ -109,3 +109,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - The project socket now sends collaboration snapshots and clears state naturally after the eight-second TTL or disconnect cleanup.
 - Chat sends typing hints and displays an active typing message. Reconnect replaces the snapshot so stale indicators are not retained.
 - Task-specific viewing/editing indicators remain partial: the shared socket protocol is ready, but the task detail editor still needs its focus/close lifecycle wired to emit task-targeted hints.
+
+## Step 6 — System Health
+
+- Added an admin-only `/api/team/system-health` route using the existing team session and a configured `HEALTH_ADMIN_EMAILS` allowlist.
+- Added Redis-backed backend instance heartbeats with expiry and a frontend System Health page that refreshes every five seconds.
+- Healthy, unhealthy, and unknown states are rendered explicitly; unavailable metrics are not invented.
+- Scheduler leader election, fencing, queue metrics, and three-replica Nginx deployment remain incomplete because the current scheduler does not yet expose a lease/leader state and the compose file still defines one backend service.

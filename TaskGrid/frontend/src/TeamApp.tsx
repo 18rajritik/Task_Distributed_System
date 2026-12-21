@@ -4,11 +4,11 @@ import { statuses, TeamError, teamRequest, weekStart, type Activity, type ChatMe
 import './team.css'
 import './chat.css'
 
-type Screen = 'My Work' | 'Projects' | 'Workload' | 'Deadlines' | 'Activity' | 'Chat'
+type Screen = 'My Work' | 'Projects' | 'Workload' | 'Deadlines' | 'Activity' | 'Chat' | 'System Health'
 type Data = { me: User; projects: Project[]; invites: Invite[]; mine: Task[]; tasks: Task[] }
 const screens = [
   ['My Work', ClipboardList], ['Projects', LayoutGrid], ['Workload', Users], ['Chat', MessageCircle],
-  ['Deadlines', CalendarDays], ['Activity', RefreshCw],
+  ['Deadlines', CalendarDays], ['Activity', RefreshCw], ['System Health', CircleAlert],
 ] as const
 const key = 'taskgrid-team-session'
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -45,6 +45,16 @@ function Chat({ project, messages, loading, presence, collab, signal, send }: { 
 
 function NotificationCenter({ items, close, markRead, markUnread, readAll }: { items: Notification[]; close: () => void; markRead: (id: string) => Promise<void>; markUnread: (id: string) => Promise<void>; readAll: () => Promise<void> }) {
   return <aside className="notification-center" aria-label="Notifications"><header><strong>Notifications</strong><button onClick={close} aria-label="Close notifications">×</button></header>{items.length === 0 && <p className="team-empty">No notifications yet.</p>}{items.map(item => <article className={item.read_at ? 'notification read' : 'notification'} key={item.id}><strong>{item.title}</strong><p>{item.body}</p><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time><button onClick={() => void (item.read_at ? markUnread(item.id) : markRead(item.id))}>{item.read_at ? 'Mark unread' : 'Mark read'}</button></article>)}{items.length > 0 && <button className="team-link" onClick={() => void readAll()}>Mark all read</button>}</aside>
+}
+
+function SystemHealth({ token }: { token: string }) {
+  const [health, setHealth] = useState<any>(); const [error, setError] = useState('')
+  const load = useCallback(async () => { try { setHealth(await teamRequest('/system-health', token)); setError('') } catch (e) { setError(displayError(e)) } }, [token])
+  useEffect(() => { void load(); const timer = window.setInterval(() => void load(), 5000); return () => window.clearInterval(timer) }, [load])
+  if (error) return <section className="team-surface team-error" role="alert">{error}</section>
+  if (!health) return <section className="team-surface team-muted">Loading system health…</section>
+  const checks = [['Leader', health.leader], ['Queue', health.queue_length], ['Workers', health.workers], ['Redis', health.redis], ['MongoDB', health.mongodb], ['WebSockets', health.websocket_connections]]
+  return <section className="team-surface"><div className="team-board-head"><div><h2>System Health</h2><p className="team-muted">Admin-only live infrastructure status. Refreshes every 5 seconds.</p></div><button onClick={() => void load()}>Refresh</button></div><div className="team-health-grid">{checks.map(([name, item]: any) => <article className="team-health-card" key={name}><strong>{name}</strong><span className={`team-health-${item.status}`}>{item.status}</span>{item.detail && <small>{item.detail}</small>}</article>)}</div><h3>Backend instances</h3>{!health.instances.length ? <p className="team-empty">No backend heartbeat is currently visible.</p> : <ul>{health.instances.map((item: any) => <li key={item.id}>{item.id} · {item.status} · {new Date(item.last_heartbeat).toLocaleTimeString()}</li>)}</ul>}</section>
 }
 
 function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired: boolean }) {
@@ -327,6 +337,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
           {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} userEmail={data.me.email ?? data.me.id} lead={isLead} busy={busy} token={token} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
           {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} presence={presence} collab={collab} signal={(kind, target) => socketRef.current?.send(JSON.stringify({ kind, target }))} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
           {screen === 'Deadlines' && <Deadlines data={data} open={openTask} />}
+          {screen === 'System Health' && <SystemHealth token={token} />}
           {project && screen === 'Activity' && !selected && <section className="team-surface"><h2>Project activity</h2><History events={activity} project={project} tasks={projectTasks} error={activityError} loading={activityLoading} retry={refresh} /></section>}
           {selected && selectedProject && <TaskDetail key={selected.id} task={selected} project={selectedProject} tasks={data.tasks.filter(t => t.project_id === selectedProject.id)} user={data.me}
             token={token} close={() => setActive(undefined)} events={activity} activityError={activityError} activityLoading={activityLoading} retry={refresh}

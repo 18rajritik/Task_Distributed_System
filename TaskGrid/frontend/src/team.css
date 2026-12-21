@@ -113,3 +113,8 @@
   .team button.team-task { flex-wrap: wrap; }
   .team-history li { grid-template-columns: 1fr; gap: 3px; }
 }
+.team-health-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.team-health-card { border: 1px solid var(--team-edge); border-radius: 9px; padding: 14px; display: grid; gap: 8px; background: #101c25; }
+.team-health-healthy { color: var(--team-accent); text-transform: capitalize; }
+.team-health-unhealthy { color: #ff8c8c; text-transform: capitalize; }
+.team-health-unknown { color: #f4c76b; text-transform: capitalize; }
