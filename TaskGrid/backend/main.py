@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from pymongo import ReturnDocument
 from redis.exceptions import RedisError
 
 from .api.benchmarks import router as benchmarks_router
@@ -83,6 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await run_in_threadpool(startup_lock.release)
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
             heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
+            relay = asyncio.create_task(_event_relay(pools))
             yield
         finally:
             if sampler is not None:
@@ -91,6 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if heartbeat is not None:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
+            relay.cancel()
+            await asyncio.gather(relay, return_exceptions=True)
             try:
                 pools.redis.delete(f"taskgrid:backend-instance:{instance_id}")
             except RedisError:
@@ -155,6 +159,34 @@ async def _instance_heartbeat(pools: DatabaseResources, instance_id: str) -> Non
     while True:
         await run_in_threadpool(pools.redis.setex, f"taskgrid:backend-instance:{instance_id}", 15, utc_now().isoformat())
         await asyncio.sleep(5)
+
+
+async def _event_relay(pools: DatabaseResources) -> None:
+    while True:
+        try:
+            items = await run_in_threadpool(lambda: list(pools.database.team_event_outbox.find({"published": False}).sort("created_at", 1).limit(100)))
+            for item in items:
+                event = item["event"]
+                sequence_row = await run_in_threadpool(_next_sequence, pools, event["project_id"])
+                sequence = sequence_row["sequence"]
+                envelope = {"event_id": event["event_id"], "sequence": sequence, "type": event["event_type"], "entity": event["entity_id"], "actor": event["actor_id"], "time": event["at"].isoformat(), "payload": event["payload"], "project_id": event["project_id"]}
+                await run_in_threadpool(pools.redis.publish, f"taskgrid:project:{event['project_id']}", json.dumps(envelope, default=str))
+                await run_in_threadpool(pools.database.team_event_outbox.update_one, {"_id": item["_id"], "published": False}, {"$set": {"published": True, "sequence": sequence, "published_at": utc_now()}})
+            await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Event relay interrupted; retrying", exc_info=True)
+            await asyncio.sleep(2)
+
+
+def _next_sequence(pools: DatabaseResources, project_id: str) -> dict:
+    return pools.database.team_event_sequences.find_one_and_update(
+        {"project_id": project_id},
+        {"$inc": {"sequence": 1}, "$setOnInsert": {"project_id": project_id}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
 
 
 async def _sample_metrics(pools: DatabaseResources, settings: Settings) -> None:

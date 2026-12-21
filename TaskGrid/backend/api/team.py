@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
@@ -437,9 +437,18 @@ def consume_notification_event(db, event_id: str, project_id: str, event_type: s
 
 def append_event(db, *, project_id: str, entity_id: str, actor_id: str, event_type: str, payload: dict, event_id: str | None = None) -> str:
     event_id = event_id or uuid4().hex
-    db.team_events.insert_one({"_id": event_id, "event_id": event_id, "schema_version": 1, "project_id": project_id, "entity_id": entity_id, "actor_id": actor_id, "event_type": event_type, "at": utc_now(), "payload": payload})
+    event = {"_id": event_id, "event_id": event_id, "schema_version": 1, "project_id": project_id, "entity_id": entity_id, "actor_id": actor_id, "event_type": event_type, "at": utc_now(), "payload": payload}
+    db.team_events.insert_one(event)
+    db.team_event_outbox.update_one({"_id": event_id}, {"$setOnInsert": {"event": event, "published": False, "created_at": event["at"]}}, upsert=True)
     consume_notification_event(db, event_id, project_id, event_type, payload)
     return event_id
+
+
+@router.get(PROJECT + "/events")
+def project_events(project_id: str, actor: Actor, db: DatabaseDependency, after: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=500)) -> dict:
+    project(db, project_id, actor)
+    rows = list(db.team_event_outbox.find({"event.project_id": project_id, "published": True, "sequence": {"$gt": after}}, {"_id": 0}).sort("sequence", 1).limit(limit))
+    return {"events": [{**row["event"], "sequence": row["sequence"]} for row in rows], "after": after, "next": rows[-1]["sequence"] if rows else after}
 
 
 def mention_ids(row: dict, body: str) -> list[str]:

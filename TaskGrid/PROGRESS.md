@@ -164,3 +164,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added a Redis startup lock around MongoDB readiness/index initialization so replicas do not run startup work concurrently.
 - Exposed `X-Served-By` through CORS and added the serving instance to the System Health response contract.
 - Frontend display of the serving-instance field is pending a small UI follow-up; the API value is available to the existing health page.
+
+## Step 13 — Redis Pub/Sub event fanout
+
+- Added a Mongo-backed event outbox. Every `append_event` write creates an unpublished outbox record in the same database operation sequence.
+- Added a background relay that assigns a per-project Mongo sequence and publishes durable event envelopes to `taskgrid:project:{project_id}` Redis channels. Relay retries after Redis loss without dropping unpublished records.
+- Added the permission-checked project catch-up route `/projects/{project_id}/events?after=`.
+- Full project-WebSocket subscription/fanout and frontend sequence-gap/catch-up handling remain incomplete; the current project socket still handles presence/collaboration but does not yet subscribe to the durable event channel.
