@@ -31,6 +31,19 @@ def ensure_indexes(db: Database) -> None:
     db.team_sessions.create_index("expires_at", expireAfterSeconds=0)
     db.team_projects.create_index("members.user_id")
     db.team_projects.create_index("invites.user_id")
+    db.team_comments.create_index([("project_id", ASCENDING), ("task_id", ASCENDING), ("created_at", ASCENDING)])
+    db.team_events.create_index([("project_id", ASCENDING), ("at", DESCENDING)])
+    db.team_events.create_index("event_id", unique=True)
+    db.team_event_outbox.create_index([("published", ASCENDING), ("created_at", ASCENDING)])
+    db.team_event_sequences.create_index("project_id", unique=True)
+    db.team_replay_baselines.create_index("baseline_at")
+    db.team_template_requests.create_index("created_at")
+    db.team_system_audit.create_index([("at", DESCENDING), ("actor", ASCENDING)])
+    db.demo_faults.create_index("expires_at", expireAfterSeconds=0)
+    db.demo_faults.create_index([("type", ASCENDING), ("target", ASCENDING)], unique=True)
+    db.team_notifications.create_index([("recipient", ASCENDING), ("event_id", ASCENDING)], unique=True)
+    db.team_notifications.create_index([("recipient", ASCENDING), ("read_at", ASCENDING), ("created_at", DESCENDING)])
+    db.team_notifications.create_index([("status", ASCENDING), ("next_attempt_at", ASCENDING)])
     db.tasks.create_index("task_id", unique=True)
     db.tasks.create_index(
         [("status", ASCENDING), ("created_at", ASCENDING), ("task_id", ASCENDING)]
@@ -52,6 +65,8 @@ def ensure_indexes(db: Database) -> None:
     db.workers.create_index([("status", ASCENDING), ("last_heartbeat", ASCENDING)])
     db.workers.create_index("last_heartbeat")
     db.scheduler_config.create_index("config_id", unique=True)
+    db.scheduler_leader.create_index("leader_id")
+    db.scheduler_leader.create_index("lease_expires_at")
     db.benchmarks.create_index("batch_id", unique=True)
     db.benchmarks.create_index("benchmark_id", unique=True)
     db.benchmarks.create_index(

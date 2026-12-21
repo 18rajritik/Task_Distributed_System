@@ -10,6 +10,8 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from pymongo import ReturnDocument
+from redis.exceptions import RedisError
 
 from .api.benchmarks import router as benchmarks_router
 from .api.health import router as health_router
@@ -68,15 +70,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         pools = await run_in_threadpool(DatabaseResources, settings)
         sampler = None
+        instance_id = settings.instance_id
+        heartbeat = None
+        relay = None
+        notification_worker = None
         try:
             app.state.resources = pools
-            await run_in_threadpool(pools.check_mongodb)
+            lock_factory = getattr(pools.redis, "lock", None)
+            if callable(lock_factory):
+                startup_lock = lock_factory("taskgrid:startup-lock", timeout=60, blocking_timeout=30)
+                acquired = await run_in_threadpool(startup_lock.acquire)
+                if not acquired:
+                    raise RuntimeError("Timed out waiting for the shared startup lock")
+                try:
+                    await run_in_threadpool(pools.check_mongodb)
+                finally:
+                    await run_in_threadpool(startup_lock.release)
+            else:
+                await run_in_threadpool(pools.check_mongodb)
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
+            heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
+            if await run_in_threadpool(pools.check_redis):
+                relay = asyncio.create_task(_event_relay(pools))
+                notification_worker = asyncio.create_task(_notification_worker(pools, settings))
             yield
         finally:
             if sampler is not None:
                 sampler.cancel()
                 await asyncio.gather(sampler, return_exceptions=True)
+            if heartbeat is not None:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+            if relay is not None:
+                relay.cancel()
+                await asyncio.gather(relay, return_exceptions=True)
+            if notification_worker is not None:
+                notification_worker.cancel()
+                await asyncio.gather(notification_worker, return_exceptions=True)
+            try:
+                pools.redis.delete(f"taskgrid:backend-instance:{instance_id}")
+            except RedisError:
+                pass
             await run_in_threadpool(pools.close)
             app.state.resources = None
 
@@ -91,7 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST", "PUT"],
         allow_headers=["Content-Type", "Authorization", "Idempotency-Key"],
-        expose_headers=["X-Request-ID", "Location", "Idempotency-Replayed"],
+        expose_headers=["X-Request-ID", "X-Served-By", "Location", "Idempotency-Replayed"],
     )
     install_error_handlers(app)
     app.include_router(health_router)
@@ -114,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response = await call_next(request)
             status = response.status_code
             response.headers["X-Request-ID"] = request_id
+            response.headers["X-Served-By"] = settings.instance_id
             return response
         finally:
             logger.info(
@@ -130,6 +165,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     return app
+
+
+async def _instance_heartbeat(pools: DatabaseResources, instance_id: str) -> None:
+    while True:
+        await run_in_threadpool(pools.redis.setex, f"taskgrid:backend-instance:{instance_id}", 15, utc_now().isoformat())
+        await asyncio.sleep(5)
+
+
+async def _event_relay(pools: DatabaseResources) -> None:
+    while True:
+        try:
+            items = await run_in_threadpool(lambda: list(pools.database.team_event_outbox.find({"published": False}).sort("created_at", 1).limit(100)))
+            for item in items:
+                event = item["event"]
+                sequence_row = await run_in_threadpool(_next_sequence, pools, event["project_id"])
+                sequence = sequence_row["sequence"]
+                envelope = {"event_id": event["event_id"], "sequence": sequence, "type": event["event_type"], "entity": event["entity_id"], "actor": event["actor_id"], "time": event["at"].isoformat(), "payload": event["payload"], "project_id": event["project_id"]}
+                await run_in_threadpool(pools.redis.publish, f"taskgrid:project:{event['project_id']}", json.dumps(envelope, default=str))
+                await run_in_threadpool(pools.database.team_event_outbox.update_one, {"_id": item["_id"], "published": False}, {"$set": {"published": True, "sequence": sequence, "published_at": utc_now()}})
+            await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Event relay interrupted; retrying", exc_info=True)
+            await asyncio.sleep(2)
+
+
+def _next_sequence(pools: DatabaseResources, project_id: str) -> dict:
+    return pools.database.team_event_sequences.find_one_and_update(
+        {"project_id": project_id},
+        {"$inc": {"sequence": 1}, "$setOnInsert": {"project_id": project_id}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+async def _notification_worker(pools: DatabaseResources, settings: Settings) -> None:
+    while True:
+        try:
+            now = utc_now()
+            item = await run_in_threadpool(_claim_notification, pools, now, settings.notification_lease_seconds)
+            if item is None:
+                await asyncio.sleep(1)
+                continue
+            await run_in_threadpool(pools.database.team_notifications.update_one, {"_id": item["_id"], "status": "processing", "attempts": item["attempts"]}, {"$set": {"status": "delivered", "dead_letter": False, "delivered_at": utc_now()}, "$unset": {"lease_until": ""}})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Notification worker failed", exc_info=True)
+            await asyncio.sleep(1)
+
+
+def _claim_notification(pools: DatabaseResources, now, lease_seconds: int) -> dict | None:
+    return pools.database.team_notifications.find_one_and_update(
+        {"$or": [{"status": "pending", "next_attempt_at": {"$lte": now}}, {"status": "processing", "lease_until": {"$lte": now}}]},
+        {"$set": {"status": "processing", "lease_until": now + __import__("datetime").timedelta(seconds=lease_seconds)}, "$inc": {"attempts": 1}},
+        sort=[("created_at", 1)], return_document=ReturnDocument.AFTER,
+    )
 
 
 async def _sample_metrics(pools: DatabaseResources, settings: Settings) -> None:

@@ -1,0 +1,40 @@
+name: TaskGrid CI
+
+on:
+  push:
+    branches: [taskgrid-v2]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7.0
+        ports: [27017:27017]
+      redis:
+        image: redis:7.4-alpine
+        ports: [6379:6379]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r backend/requirements.txt
+      - run: python -m pytest -q backend/tests
+        env:
+          TASKGRID_TEST_MONGO_URI: mongodb://127.0.0.1:27017
+      - run: python -m ruff check --target-version py312 backend
+      - run: docker compose config --quiet
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend

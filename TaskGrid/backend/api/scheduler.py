@@ -32,6 +32,9 @@ class SchedulerStatus(BaseModel):
     queued: int
     running: int
     healthy_workers: int
+    leader_id: str | None = None
+    fencing_token: int | None = None
+    lease_expires_at: UtcDatetime | None = None
 
 
 @router.get("/algorithm")
@@ -84,6 +87,7 @@ def current_status(
         queued=counts.get(TaskStatus.QUEUED, 0),
         running=counts.get(TaskStatus.RUNNING, 0),
         healthy_workers=len(workers),
+        **({"leader_id": leader.get("leader_id"), "fencing_token": leader.get("fencing_token"), "lease_expires_at": leader.get("lease_expires_at")} if (leader := SchedulerRepository(service.workers.db).leader_status()) else {}),
     )
 
 

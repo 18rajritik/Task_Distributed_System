@@ -22,6 +22,17 @@
 - Add richer compute execution details when the backend contract exposes them.
 - Split `TeamApp.tsx` into components after the contract is available.
 
+## Latest frontend slice
+
+- Added a project dashboard above the board with task, completion, overdue, blocked and member metrics.
+- Added completion progress and explainable project health reasons.
+- Added workload utilisation percentage, capacity bars and accessible text labels for healthy, near-limit and overloaded states.
+- Added member avatar initials in workload cards.
+
+## Still blocked by the backend contract
+
+- Member emails, account merge flow, comments, notifications, System Health, project WebSockets/presence, historical replay, templates and dependency graph routes are not exposed by `docs/team-v2-contract.md`.
+
 ## Validation
 
 Run `npm run build` from `TaskGrid/frontend` after each implementation slice.
