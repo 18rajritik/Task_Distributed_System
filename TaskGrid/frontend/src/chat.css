@@ -14,3 +14,27 @@
 .team-progress > span { height: 8px; overflow: hidden; border-radius: 8px; background: #24313a; }
 .team-progress i { display: block; height: 100%; border-radius: inherit; background: var(--team-accent); transition: width .2s ease; }
 .team-column[ondragover] { min-height: 180px; }
+.team-dashboard { display: grid; gap: 14px; margin: 14px 0; }
+.team-dashboard-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.team-dashboard-card { display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center; padding: 13px; border: 1px solid var(--team-edge); border-radius: 9px; background: #111b24; }
+.team-dashboard-card svg { grid-row: span 2; color: var(--team-accent); }
+.team-dashboard-card span { color: var(--team-muted); font-size: 12px; }
+.team-dashboard-card strong { font-size: 22px; }
+.team-dashboard-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: center; padding: 14px; border: 1px solid var(--team-edge); border-radius: 9px; background: #111b24; }
+.team-progress-label { display: flex; justify-content: space-between; color: var(--team-muted); font-size: 13px; }
+.team-progress-track { height: 8px; margin-top: 8px; overflow: hidden; border-radius: 8px; background: #24313a; }
+.team-progress-track i { display: block; height: 100%; border-radius: inherit; background: var(--team-accent); }
+.team-health { display: grid; gap: 4px; padding-left: 14px; border-left: 2px solid var(--team-accent); }
+.team-health strong { color: var(--team-accent); }
+.team-health.risk { border-color: #f6c976; }
+.team-health.risk strong { color: #f6c976; }
+.team-member-heading { display: flex; align-items: center; gap: 9px; }
+.team-member-heading .team-chat-avatar { width: 30px; height: 30px; }
+.team-utilisation.good { color: var(--team-accent); }
+.team-utilisation.warn { color: #f6c976; }
+.team-utilisation.over { color: #ff9c9c; }
+.team-capacity-bar { height: 7px; overflow: hidden; border-radius: 8px; background: #24313a; }
+.team-capacity-bar i { display: block; height: 100%; border-radius: inherit; background: var(--team-accent); }
+.team-capacity-bar i.warn { background: #f6c976; }
+.team-capacity-bar i.over { background: #ff8b8b; }
+@media (max-width: 800px) { .team-dashboard-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .team-dashboard-bottom { grid-template-columns: 1fr; } .team-health { padding: 12px 0 0; border-left: 0; border-top: 2px solid var(--team-accent); } }

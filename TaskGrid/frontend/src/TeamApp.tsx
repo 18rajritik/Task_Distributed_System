@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Boxes, CalendarDays, ChevronRight, CircleAlert, ClipboardList, LayoutGrid, LogOut, MessageCircle, RefreshCw, Send, Users } from 'lucide-react'
+import { AlertTriangle, Boxes, CalendarDays, CheckCircle2, ChevronRight, CircleAlert, ClipboardList, Clock3, LayoutGrid, LogOut, MessageCircle, RefreshCw, Send, Users } from 'lucide-react'
 import { statuses, TeamError, teamRequest, weekStart, type Activity, type ChatMessage, type Invite, type Project, type Session, type Status, type Suggestion, type Task, type TaskInput, type User } from './teamApi'
 import './team.css'
 import './chat.css'
@@ -270,6 +270,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
             <div className="team-board-head"><h2>{project.name}</h2><span className="team-muted">{isLead ? 'Project lead' : 'Project member'} &middot; {project.timezone}</span>
               {isLead && <button className="team-primary" onClick={() => { setCreate(true); setActive(undefined) }}>New task</button>}
             </div>
+            <ProjectDashboard project={project} tasks={projectTasks} />
             {isLead && <form className="team-inline team-invite-form" onSubmit={e => {
               e.preventDefault()
               const form = e.currentTarget
@@ -341,6 +342,18 @@ function ProjectBoard({ project, tasks, allProjects, open, action, token }: { pr
     <section className="team-surface team-board-tools"><div className="team-inline"><label>Search tasks<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by title or description" /></label><label>Priority<select value={priority} onChange={e => setPriority(e.target.value)}><option value="">All priorities</option>{[1, 2, 3, 4, 5].map(p => <option key={p}>{p}</option>)}</select></label></div><div className="team-progress"><strong>{done}/{tasks.length || 0} completed</strong><span><i style={{ width: `${tasks.length ? done / tasks.length * 100 : 0}%` }} /></span></div></section>
     <section className="team-board" aria-label="Project board">{statuses.map(status => <div className="team-column" key={status} data-status={status} onDragOver={e => e.preventDefault()} onDrop={() => { const task = tasks.find(t => t.id === dragged); if (task) void move(task, status); setDragged(undefined) }}><h3><span className="team-status-dot" />{status}<span className="team-count">{visible.filter(t => t.status === status).length}</span></h3><ul className="team-tasks team-compact">{visible.filter(t => t.status === status).map(task => <li key={task.id} draggable onDragStart={() => setDragged(task.id)}><button className="team-task" onClick={() => open(task.id)}><span className="team-task-copy"><strong>{task.title}</strong><span className="team-muted">Priority {task.priority} · {task.assignee ? allProjects.flatMap(p => p.members).find(m => m.user_id === task.assignee)?.name || 'Assigned' : 'Unassigned'}</span></span><ChevronRight size={15} /></button></li>)}</ul>{!visible.some(t => t.status === status) && <p className="team-empty">No tasks</p>}</div>)}</section>
   </>
+}
+
+function ProjectDashboard({ project, tasks }: { project: Project; tasks: Task[] }) {
+  const completed = tasks.filter(t => t.status === 'Done').length
+  const overdue = tasks.filter(t => t.status !== 'Done' && new Date(t.due_at).getTime() < Date.now()).length
+  const blocked = tasks.filter(t => t.blocked).length
+  const assignedHours = tasks.reduce((sum, task) => sum + (task.estimated_hours ?? 0), 0)
+  const capacity = project.members.reduce((sum, member) => sum + (member.capacity ?? 0), 0)
+  const health = overdue > 0 || blocked > 0 || capacity > 0 && assignedHours > capacity ? 'At risk' : 'Healthy'
+  const reasons = [overdue && `${overdue} overdue task${overdue === 1 ? '' : 's'}`, blocked && `${blocked} blocked task${blocked === 1 ? '' : 's'}`, capacity > 0 && assignedHours > capacity && 'Team capacity exceeded'].filter(Boolean)
+  const cards = [{ label: 'Tasks', value: tasks.length, icon: ClipboardList }, { label: 'Completed', value: completed, icon: CheckCircle2 }, { label: 'Overdue', value: overdue, icon: Clock3 }, { label: 'Blocked', value: blocked, icon: AlertTriangle }, { label: 'Members', value: project.members.length, icon: Users }]
+  return <section className="team-dashboard" aria-label={`${project.name} dashboard`}><div className="team-dashboard-cards">{cards.map(({ label, value, icon: Icon }) => <article className="team-dashboard-card" key={label}><Icon size={17} /><span>{label}</span><strong>{value}</strong></article>)}</div><div className="team-dashboard-bottom"><div><div className="team-progress-label"><strong>Completion</strong><span>{tasks.length ? Math.round(completed / tasks.length * 100) : 0}%</span></div><div className="team-progress-track"><i style={{ width: `${tasks.length ? completed / tasks.length * 100 : 0}%` }} /></div></div><div className={`team-health ${health === 'At risk' ? 'risk' : ''}`}><strong>{health}</strong><span>{reasons.length ? reasons.join(' · ') : `No immediate risks in ${project.name}.`}</span></div></div></section>
 }
 
 function bodyOf(task: Task, assignee = task.assignee): TaskInput {
@@ -466,11 +479,15 @@ function Workload({ project, tasks, userId, lead, busy, update }: { project: Pro
       const assignments = tasks.filter(t => t.assignee === m.user_id && t.status !== 'Done' && weekStart(new Date(t.due_at), project.timezone) === week)
       const unknown = assignments.some(t => t.estimated_hours === null)
       const assigned = assignments.reduce((n, t) => n + (t.estimated_hours ?? 0), 0)
+      const utilization = m.capacity === null || m.capacity === 0 ? null : assigned / m.capacity * 100
+      const loadTone = utilization === null ? 'unknown' : utilization > 100 ? 'over' : utilization >= 80 ? 'warn' : 'good'
       const hours = (n: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(n) + ' h'
-      return <article key={m.user_id} className="team-member"><h3>{m.name}</h3>
+      return <article key={m.user_id} className="team-member"><div className="team-member-heading"><div className="team-chat-avatar" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</div><h3>{m.name}</h3></div>
         <dl><dt>Assigned</dt><dd>{unknown ? 'Unknown (' + hours(assigned) + ' estimated)' : hours(assigned)}</dd>
         <dt>Weekly capacity</dt><dd>{m.capacity === null ? 'Unknown' : hours(m.capacity)}</dd>
-        <dt>Remaining</dt><dd>{unknown || m.capacity === null ? 'Unknown' : hours(m.capacity - assigned)}</dd></dl>
+        <dt>Remaining</dt><dd>{unknown || m.capacity === null ? 'Unknown' : hours(m.capacity - assigned)}</dd>
+        <dt>Utilisation</dt><dd className={`team-utilisation ${loadTone}`}>{utilization === null ? 'Set capacity' : `${Math.round(utilization)}% · ${loadTone === 'over' ? 'Overloaded' : loadTone === 'warn' ? 'Near limit' : 'Healthy'}`}</dd></dl>
+        {utilization !== null && <div className="team-capacity-bar" aria-label={`${Math.round(utilization)} percent utilised`}><i className={loadTone} style={{ width: `${Math.min(100, utilization)}%` }} /></div>}
         {(lead || m.user_id === userId) && <details><summary>{m.user_id === userId && !lead ? 'Edit your capacity and skills' : 'Edit capacity and skills'}</summary><form className="team-form" onSubmit={e => {
           e.preventDefault()
           const values = new FormData(e.currentTarget)
