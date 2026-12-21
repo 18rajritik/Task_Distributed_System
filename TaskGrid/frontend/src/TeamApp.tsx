@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Boxes, CalendarDays, ChevronRight, CircleAlert, ClipboardList, LayoutGrid, LogOut, RefreshCw, Users } from 'lucide-react'
-import { statuses, TeamError, teamRequest, weekStart, type Activity, type Invite, type Project, type Session, type Status, type Suggestion, type Task, type TaskInput, type User } from './teamApi'
+import { Boxes, CalendarDays, ChevronRight, CircleAlert, ClipboardList, LayoutGrid, LogOut, MessageCircle, RefreshCw, Send, Users } from 'lucide-react'
+import { statuses, TeamError, teamRequest, weekStart, type Activity, type ChatMessage, type Invite, type Project, type Session, type Status, type Suggestion, type Task, type TaskInput, type User } from './teamApi'
 import './team.css'
+import './chat.css'
 
-type Screen = 'My Work' | 'Projects' | 'Workload' | 'Deadlines' | 'Activity'
+type Screen = 'My Work' | 'Projects' | 'Workload' | 'Deadlines' | 'Activity' | 'Chat'
 type Data = { me: User; projects: Project[]; invites: Invite[]; mine: Task[]; tasks: Task[] }
 const screens = [
-  ['My Work', ClipboardList], ['Projects', LayoutGrid], ['Workload', Users],
+  ['My Work', ClipboardList], ['Projects', LayoutGrid], ['Workload', Users], ['Chat', MessageCircle],
   ['Deadlines', CalendarDays], ['Activity', RefreshCw],
 ] as const
 const key = 'taskgrid-team-session'
@@ -17,6 +18,27 @@ const displayError = (e: unknown) => e instanceof Error ? e.message : 'Something
 const readSession = (): Session | null => {
   try { return JSON.parse(sessionStorage.getItem(key) ?? 'null') as Session | null }
   catch { return null }
+}
+
+function Chat({ project, messages, loading, send }: { project: Project; messages: ChatMessage[]; loading: boolean; send: (body: string) => Promise<void> }) {
+  const [body, setBody] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    const value = body.trim()
+    if (!value || busy) return
+    setBusy(true)
+    try { await send(value); setBody('') } finally { setBusy(false) }
+  }
+  return <section className="team-surface team-chat" aria-label={`${project.name} team chat`}>
+    <header className="team-board-head"><div><h2>Team chat</h2><p className="team-muted">A private conversation for {project.name} members.</p></div><span className="team-pill">{project.members.length} members</span></header>
+    <div className="team-chat-list" role="log" aria-live="polite" aria-label="Project messages">
+      {loading && <p className="team-muted">Loading messages…</p>}
+      {!loading && !messages.length && <p className="team-empty">No messages yet. Start the conversation with your team.</p>}
+      {messages.map(message => <article className="team-chat-message" key={message.id}><div className="team-chat-avatar" aria-hidden="true">{message.author_name.slice(0, 1).toUpperCase()}</div><div><div className="team-chat-meta"><strong>{message.author_name}</strong><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></div><p>{message.body}</p></div></article>)}
+    </div>
+    <form className="team-chat-compose" onSubmit={submit}><label className="sr-only" htmlFor="team-chat-message">Message</label><textarea id="team-chat-message" value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={2} placeholder="Write a message to your team…" required /><button className="team-primary" disabled={busy || !body.trim()}><Send size={15} />{busy ? 'Sending…' : 'Send'}</button></form>
+  </section>
 }
 
 function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired: boolean }) {
@@ -93,6 +115,8 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
   const [revision, setRevision] = useState(0)
   const [inviteSent, setInviteSent] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [chatLoading, setChatLoading] = useState(false)
   const refreshGeneration = useRef(0)
   const errorAlert = useRef<HTMLDivElement>(null)
   const project = data?.projects.find(p => p.id === projectId) ?? data?.projects[0]
@@ -101,6 +125,14 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
   const activityProject = selectedProject?.id ?? project?.id
   const isLead = project?.members.some(m => m.user_id === data?.me.id && m.role === 'lead') ?? false
   const projectTasks = data?.tasks.filter(t => t.project_id === project?.id) ?? []
+  const loadMessages = useCallback(async () => {
+    if (!project) { setMessages([]); return }
+    setChatLoading(true)
+    try { setMessages(await teamRequest<ChatMessage[]>(pp(project.id) + '/messages', token)) }
+    catch (err) { if (err instanceof TeamError && err.status === 401) signOut(true); else setError(displayError(err)) }
+    finally { setChatLoading(false) }
+  }, [project?.id, token, signOut])
+  useEffect(() => { if (screen === 'Chat') void loadMessages() }, [screen, loadMessages, revision])
 
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current
@@ -240,6 +272,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
             </section>
           </>}
           {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} lead={isLead} busy={busy} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
+          {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
           {screen === 'Deadlines' && <Deadlines data={data} open={openTask} />}
           {project && screen === 'Activity' && !selected && <section className="team-surface"><h2>Project activity</h2><History events={activity} project={project} tasks={projectTasks} error={activityError} loading={activityLoading} retry={refresh} /></section>}
           {selected && selectedProject && <TaskDetail key={selected.id} task={selected} project={selectedProject} tasks={data.tasks.filter(t => t.project_id === selectedProject.id)} user={data.me}

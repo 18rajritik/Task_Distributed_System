@@ -23,6 +23,7 @@ export interface Task extends TaskInput { id: string; project_id: string; blocke
 export interface Activity { actor_id: string; task_id: string; at: string; changes: Record<string, { from: unknown; to: unknown }> }
 export interface Candidate { user_id: string; name: string; remaining_hours: number | null; reason: string }
 export interface Suggestion { candidates: Candidate[]; recommended: Candidate | null; message: string }
+export interface ChatMessage { id: string; author_id: string; author_name: string; body: string; created_at: string }
 
 export class TeamError extends Error {
   constructor(public readonly status: number, message: string) { super(message) }

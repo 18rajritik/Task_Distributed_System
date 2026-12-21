@@ -127,6 +127,18 @@ class Project(ProjectInput):
     members: list[Member]
 
 
+class ChatMessage(BaseModel):
+    id: str
+    author_id: str
+    author_name: str
+    body: str
+    created_at: datetime
+
+
+class ChatMessageInput(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
 class InviteInput(BaseModel):
     email: EmailStr
 
@@ -185,6 +197,7 @@ def create_project(body: ProjectInput, actor: Actor, db: DatabaseDependency) -> 
         "invites": [],
         "tasks": [],
         "activity": [],
+        "messages": [],
     }
     db.team_projects.insert_one(row)
     return project_view(row)
@@ -427,6 +440,26 @@ def activity(project_id: str, actor: Actor, db: DatabaseDependency) -> list[Acti
         Activity.model_validate(item)
         for item in reversed(project(db, project_id, actor)["activity"])
     ]
+
+
+@router.get(PROJECT + "/messages")
+def messages(project_id: str, actor: Actor, db: DatabaseDependency) -> list[ChatMessage]:
+    row = project(db, project_id, actor)
+    return [ChatMessage.model_validate(item) for item in row.get("messages", [])[-200:]]
+
+
+@router.post(PROJECT + "/messages", status_code=201)
+def send_message(project_id: str, body: ChatMessageInput, actor: Actor, db: DatabaseDependency) -> ChatMessage:
+    row = project(db, project_id, actor)
+    message = ChatMessage(
+        id=uuid4().hex, author_id=actor.id, author_name=actor.name,
+        body=body.body.strip(), created_at=utc_now(),
+    )
+    if not message.body:
+        raise HTTPException(422, "Message cannot be empty")
+    messages = [*row.get("messages", []), message.model_dump()]
+    save(db, row, messages=messages[-200:])
+    return message
 
 
 class Candidate(BaseModel):
