@@ -483,6 +483,7 @@ def create_project(body: ProjectInput, actor: Actor, db: DatabaseDependency) -> 
         "messages": [],
     }
     db.team_projects.insert_one(row)
+    append_event(db, project_id=row["_id"], entity_id=row["_id"], actor_id=actor.id, event_type="project.created", payload={"project": {"id": row["_id"], "name": row["name"], "timezone": row["timezone"]}})
     return project_view(row)
 
 
@@ -548,6 +549,7 @@ def profile(
         if item["user_id"] == user_id:
             item.update(body.model_dump())
             save(db, row, members=row["members"])
+            append_event(db, project_id=project_id, entity_id=user_id, actor_id=actor.id, event_type="member.profile_updated", payload={"member_id": item.get("member_id") or user_id, "changes": body.model_dump()})
             return Member.model_validate(item)
     raise HTTPException(404, "Member not found")
 
@@ -573,6 +575,7 @@ def invite(
         raise HTTPException(409, "Project membership limit reached")
     item = {"id": uuid4().hex, "user_id": target}
     save(db, row, invites=[*row["invites"], item])
+    append_event(db, project_id=project_id, entity_id=item["id"], actor_id=actor.id, event_type="invite.created", payload={"invite": item})
     return invite_view(row, item)
 
 
@@ -601,6 +604,7 @@ def accept(invite_id: str, actor: Actor, db: DatabaseDependency) -> Project:
         members=row["members"],
         invites=[item for item in row["invites"] if item["id"] != invite_id],
     )
+    append_event(db, project_id=row["_id"], entity_id=invite_id, actor_id=actor.id, event_type="member.joined", payload={"member_id": actor.member_id or actor.id})
     return project_view(row)
 
 
@@ -929,8 +933,8 @@ def create_comment(project_id: str, task_id: str, body: CommentInput, actor: Act
     item = Comment(id=uuid4().hex, project_id=project_id, task_id=task_id, author_id=actor.id, author_name=actor.name, body=body.body.strip(), mention_member_ids=mention_ids(row, body.body), created_at=now, updated_at=now)
     if not item.body:
         raise HTTPException(422, "Comment cannot be empty")
-    append_event(db, project_id=project_id, entity_id=item.id, actor_id=actor.id, event_type="comment.created", payload=item.model_dump(mode="json"))
     db.team_comments.insert_one(item.model_dump())
+    append_event(db, project_id=project_id, entity_id=item.id, actor_id=actor.id, event_type="comment.created", payload=item.model_dump(mode="json"))
     for member_id in item.mention_member_ids:
         append_event(db, project_id=project_id, entity_id=item.id, actor_id=actor.id, event_type="comment.mentioned", payload={"member_id": member_id, "comment_id": item.id})
     return item
@@ -946,8 +950,8 @@ def edit_comment(project_id: str, task_id: str, comment_id: str, body: CommentIn
     if item["author_id"] != actor.id and not is_lead:
         raise HTTPException(403, "Only the author or a project lead can edit this comment")
     new_mentions = mention_ids(row, body.body)
-    append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.edited", payload={"body": body.body, "mention_member_ids": new_mentions})
     db.team_comments.update_one({"_id": comment_id}, {"$set": {"body": body.body.strip(), "mention_member_ids": new_mentions, "updated_at": utc_now()}})
+    append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.edited", payload={"body": body.body, "mention_member_ids": new_mentions})
     for member_id in set(new_mentions) - set(item.get("mention_member_ids", [])):
         append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.mentioned", payload={"member_id": member_id, "comment_id": comment_id})
     return Comment.model_validate(db.team_comments.find_one({"_id": comment_id}))
@@ -962,8 +966,8 @@ def delete_comment(project_id: str, task_id: str, comment_id: str, actor: Actor,
     is_lead = any(member.get("user_id") == actor.id and member.get("role") == "lead" for member in row.get("members", []))
     if item["author_id"] != actor.id and not is_lead:
         raise HTTPException(403, "Only the author or a project lead can delete this comment")
-    append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.deleted", payload={"comment_id": comment_id})
     db.team_comments.update_one({"_id": comment_id}, {"$set": {"deleted_at": utc_now(), "updated_at": utc_now()}})
+    append_event(db, project_id=project_id, entity_id=comment_id, actor_id=actor.id, event_type="comment.deleted", payload={"comment_id": comment_id})
     return {"deleted": True}
 
 
@@ -1050,6 +1054,7 @@ def send_message(project_id: str, body: ChatMessageInput, actor: Actor, db: Data
         raise HTTPException(422, "Message cannot be empty")
     messages = [*row.get("messages", []), message.model_dump()]
     save(db, row, messages=messages[-200:])
+    append_event(db, project_id=project_id, entity_id=message.id, actor_id=actor.id, event_type="chat.message_created", payload=message.model_dump(mode="json"))
     return message
 
 

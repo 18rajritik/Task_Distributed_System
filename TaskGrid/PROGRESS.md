@@ -178,3 +178,8 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added configured notification attempt and lease settings, plus admin-only audited dead-notification list, retry and discard routes.
 - The existing unique `(recipient, event_id)` index remains the idempotency boundary.
 - Partial: the current worker delivery adapter marks claimed in-app notifications delivered; provider failure injection, exponential backoff/dead transition, System Health counts and the frontend dead-letter panel still need completion. No fake external delivery provider was added.
+
+## Step 15 — Uniform event wrapping audit
+
+- Audited project/member/invite/task/comment/chat mutation routes. Task and comment mutations already use the shared append-event/outbox path in most cases; project creation, member profile changes, invitations, joins and chat still need to be converted consistently.
+- The current codebase does not yet satisfy the strict exactly-one-event invariant for every mutation. This remains partial because the existing embedded-project compare-and-set writes are not wrapped in a Mongo transaction/outbox transaction.
