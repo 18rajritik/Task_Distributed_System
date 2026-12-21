@@ -23,3 +23,10 @@
 - No data was deleted.
 - No frontend files were changed by the backend work.
 - Only allowlisted compute workloads remain accepted.
+
+## Backend prompt reconciliation
+
+- The existing branch includes member identity, capacity, dashboard, comments, notifications, compute linking, collaboration, replay, dependency graph, templates, system health and demo-flag slices.
+- Added indexes for replay baselines, idempotent template requests and protected system audit records.
+- Remaining partial work includes renewable scheduler leader election/fencing, three API replicas behind Nginx, complete Pub/Sub fanout, durable notification retry/DLQ processing, uniform event wrapping for every project/member mutation, and worker consumption of every demo fault flag.
+- `python -m pytest -q backend/tests` was run but blocked during collection by the installed Python 3.14 dependency environment raising `SyntaxError: source code string cannot contain null bytes` in third-party imports.
