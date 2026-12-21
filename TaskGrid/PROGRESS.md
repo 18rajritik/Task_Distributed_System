@@ -158,3 +158,9 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - The frontend Nginx gateway load-balances `/api`, `/health`, and `/ws` across all replicas, forwards client headers and WebSocket upgrades, and uses passive upstream failure detection.
 - Backend responses include `X-Served-By`; instance heartbeats are already visible in System Health. The frontend remains configured with relative URLs so the gateway is the single public address.
 - Docker validation is blocked because Docker is not installed in this environment. Active Nginx health checks and startup/migration locking still require runtime validation and implementation respectively.
+
+## Step 12 completion pass
+
+- Added a Redis startup lock around MongoDB readiness/index initialization so replicas do not run startup work concurrently.
+- Exposed `X-Served-By` through CORS and added the serving instance to the System Health response contract.
+- Frontend display of the serving-instance field is pending a small UI follow-up; the API value is available to the existing health page.

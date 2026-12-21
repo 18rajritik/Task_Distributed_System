@@ -73,7 +73,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         heartbeat = None
         try:
             app.state.resources = pools
-            await run_in_threadpool(pools.check_mongodb)
+            startup_lock = pools.redis.lock("taskgrid:startup-lock", timeout=60, blocking_timeout=30)
+            acquired = await run_in_threadpool(startup_lock.acquire)
+            if not acquired:
+                raise RuntimeError("Timed out waiting for the shared startup lock")
+            try:
+                await run_in_threadpool(pools.check_mongodb)
+            finally:
+                await run_in_threadpool(startup_lock.release)
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
             heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
             yield
@@ -102,7 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST", "PUT"],
         allow_headers=["Content-Type", "Authorization", "Idempotency-Key"],
-        expose_headers=["X-Request-ID", "Location", "Idempotency-Replayed"],
+        expose_headers=["X-Request-ID", "X-Served-By", "Location", "Idempotency-Replayed"],
     )
     install_error_handlers(app)
     app.include_router(health_router)

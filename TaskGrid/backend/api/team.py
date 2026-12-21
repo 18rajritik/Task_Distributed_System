@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
@@ -71,6 +71,7 @@ class HealthState(BaseModel):
 
 
 class SystemHealth(BaseModel):
+    serving_instance: str | None = None
     demo_mode: bool
     instances: list[dict]
     leader: HealthState
@@ -138,7 +139,7 @@ def simulate_failure(body: FailureSimulation, db: DatabaseDependency, pools: Res
 
 
 @router.get("/system-health", response_model=SystemHealth)
-def system_health(db: DatabaseDependency, pools: ResourcesDependency, settings: SettingsDependency, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> SystemHealth:
+def system_health(request: Request, db: DatabaseDependency, pools: ResourcesDependency, settings: SettingsDependency, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> SystemHealth:
     actor = _team_actor(db, auth)
     admins = {email.strip().lower() for email in settings.health_admin_emails.split(",") if email.strip()}
     if not actor or (actor.get("email") or actor.get("_id", "")).lower() not in admins:
@@ -154,7 +155,7 @@ def system_health(db: DatabaseDependency, pools: ResourcesDependency, settings: 
     workers = db.workers.count_documents({"last_heartbeat": {"$gte": now - timedelta(seconds=settings.worker_timeout_seconds)}})
     leader = db.scheduler_leader.find_one({"_id": "central"}, {"_id": 0})
     leader_state = HealthState(status="healthy" if leader else "unknown", detail=None if leader else "No scheduler lease has been acquired")
-    return SystemHealth(demo_mode=settings.taskgrid_demo_mode and settings.app_env != "production", instances=instances, leader=leader_state.model_copy(update={"detail": str({"leader_id": leader.get("leader_id"), "fencing_token": leader.get("fencing_token"), "lease_expires_at": leader.get("lease_expires_at")})} if leader else {}), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
+    return SystemHealth(serving_instance=request.headers.get("X-Served-By"), demo_mode=settings.taskgrid_demo_mode and settings.app_env != "production", instances=instances, leader=leader_state.model_copy(update={"detail": str({"leader_id": leader.get("leader_id"), "fencing_token": leader.get("fencing_token"), "lease_expires_at": leader.get("lease_expires_at")})} if leader else {}), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
 
 
 def auth_request(settings, endpoint, payload):
