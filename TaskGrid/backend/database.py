@@ -60,6 +60,8 @@ def ensure_indexes(db: Database) -> None:
     db.workers.create_index([("status", ASCENDING), ("last_heartbeat", ASCENDING)])
     db.workers.create_index("last_heartbeat")
     db.scheduler_config.create_index("config_id", unique=True)
+    db.scheduler_leader.create_index("leader_id")
+    db.scheduler_leader.create_index("lease_expires_at")
     db.benchmarks.create_index("batch_id", unique=True)
     db.benchmarks.create_index("benchmark_id", unique=True)
     db.benchmarks.create_index(

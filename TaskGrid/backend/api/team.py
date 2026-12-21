@@ -152,7 +152,9 @@ def system_health(db: DatabaseDependency, pools: ResourcesDependency, settings: 
     mongo = pools.check_mongodb()
     redis = pools.check_redis()
     workers = db.workers.count_documents({"last_heartbeat": {"$gte": now - timedelta(seconds=settings.worker_timeout_seconds)}})
-    return SystemHealth(demo_mode=settings.taskgrid_demo_mode and settings.app_env != "production", instances=instances, leader=HealthState(status="unknown", detail="Scheduler leadership is not exposed by the current scheduler process"), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
+    leader = db.scheduler_leader.find_one({"_id": "central"}, {"_id": 0})
+    leader_state = HealthState(status="healthy" if leader else "unknown", detail=None if leader else "No scheduler lease has been acquired")
+    return SystemHealth(demo_mode=settings.taskgrid_demo_mode and settings.app_env != "production", instances=instances, leader=leader_state.model_copy(update={"detail": str({"leader_id": leader.get("leader_id"), "fencing_token": leader.get("fencing_token"), "lease_expires_at": leader.get("lease_expires_at")})} if leader else {}), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
 
 
 def auth_request(settings, endpoint, payload):

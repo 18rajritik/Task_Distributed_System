@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from pydantic import Field, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -38,6 +39,10 @@ class Settings(BaseSettings):
         str, Field(pattern=r"^rediss?://\S+$", repr=False)
     ] = "redis://redis:6379/1"
     scheduler_interval_seconds: PositiveInt = 1
+    scheduler_instance_id: str = Field(default_factory=lambda: uuid4().hex)
+    scheduler_lease_seconds: PositiveInt = 15
+    scheduler_renewal_interval_seconds: PositiveInt = 3
+    scheduler_election_key: str = "taskgrid:scheduler:leader"
     heartbeat_interval_seconds: PositiveInt = 5
     worker_timeout_seconds: PositiveInt = 15
     monitoring_interval_seconds: PositiveInt = 5
@@ -66,6 +71,8 @@ class Settings(BaseSettings):
             raise ValueError("Worker timeout must exceed the heartbeat interval")
         if self.task_lease_seconds <= self.heartbeat_interval_seconds:
             raise ValueError("Task lease must exceed the heartbeat interval")
+        if self.scheduler_renewal_interval_seconds >= self.scheduler_lease_seconds:
+            raise ValueError("Scheduler renewal interval must be less than its lease")
         secret = self.internal_api_key.get_secret_value().strip()
         if not secret:
             raise ValueError("Internal API key must be set")

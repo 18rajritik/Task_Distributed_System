@@ -144,3 +144,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added idempotent `POST /api/team/projects/from-template` requiring `Idempotency-Key`; retries return the existing project.
 - Templates create dependencies, required skills, review steps, and due dates from the selected start date in one project insert. Compute work is not auto-run.
 - Added template picker and start-date controls to New project.
+
+## Step 11 — Scheduler leadership and fencing
+
+- Added MongoDB `scheduler_leader` CAS lease storage using MongoDB `$$NOW`, configurable instance ID, lease duration, renewal interval and election key.
+- Leadership tokens increase on takeover and remain unchanged during renewal. Scheduler status and System Health expose leader ID, fencing token and lease expiry.
+- The repository exposes a fencing predicate for scheduler-owned task updates.
+- Remaining partial work: the existing scheduler engine is not yet wired to call `acquire_or_renew` on every loop, and all assignment/retry/recovery/publish writes still need the fencing predicate applied at their MongoDB update boundary. These are required before claiming the two-scheduler and stale-writer guarantees.
