@@ -69,7 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         pools = await run_in_threadpool(DatabaseResources, settings)
         sampler = None
-        instance_id = str(uuid4())
+        instance_id = settings.instance_id
         heartbeat = None
         try:
             app.state.resources = pools
@@ -125,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response = await call_next(request)
             status = response.status_code
             response.headers["X-Request-ID"] = request_id
+            response.headers["X-Served-By"] = settings.instance_id
             return response
         finally:
             logger.info(

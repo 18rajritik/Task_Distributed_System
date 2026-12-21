@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_anon_key: SecretStr | None = None
     app_name: str = "TaskGrid"
+    instance_id: str = Field(default_factory=lambda: uuid4().hex)
     app_env: Literal["development", "test", "production"] = "development"
     api_host: str = "0.0.0.0"
     api_port: Annotated[int, Field(ge=1, le=65535)] = 8000

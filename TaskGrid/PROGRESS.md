@@ -151,3 +151,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Leadership tokens increase on takeover and remain unchanged during renewal. Scheduler status and System Health expose leader ID, fencing token and lease expiry.
 - The repository exposes a fencing predicate for scheduler-owned task updates.
 - Remaining partial work: the existing scheduler engine is not yet wired to call `acquire_or_renew` on every loop, and all assignment/retry/recovery/publish writes still need the fencing predicate applied at their MongoDB update boundary. These are required before claiming the two-scheduler and stale-writer guarantees.
+
+## Step 12 — Three backend replicas behind Nginx
+
+- Compose now defines `backend-1`, `backend-2`, and `backend-3` from the same image with unique `INSTANCE_ID` values and no backend host ports.
+- The frontend Nginx gateway load-balances `/api`, `/health`, and `/ws` across all replicas, forwards client headers and WebSocket upgrades, and uses passive upstream failure detection.
+- Backend responses include `X-Served-By`; instance heartbeats are already visible in System Health. The frontend remains configured with relative URLs so the gateway is the single public address.
+- Docker validation is blocked because Docker is not installed in this environment. Active Nginx health checks and startup/migration locking still require runtime validation and implementation respectively.

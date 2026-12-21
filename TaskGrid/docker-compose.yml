@@ -27,7 +27,7 @@ x-worker: &worker
   depends_on:
     redis:
       condition: service_healthy
-    backend:
+    backend-1:
       condition: service_healthy
   networks: [taskgrid]
   restart: unless-stopped
@@ -79,7 +79,7 @@ services:
       timeout: 5s
       retries: 15
 
-  backend:
+  backend-1:
     build:
       context: ./backend
     image: taskgrid-backend:local
@@ -88,14 +88,13 @@ services:
       MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-100}
       MAX_TASK_RETRIES: ${MAX_TASK_RETRIES:-3}
       WEBSOCKET_AUTH_TOKEN: ${WEBSOCKET_AUTH_TOKEN:-}
+      INSTANCE_ID: ${BACKEND_1_INSTANCE_ID:-backend-1}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
     depends_on:
       redis:
         condition: service_healthy
       mongo:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
     networks:
       taskgrid:
         aliases: [api]
@@ -108,11 +107,23 @@ services:
       timeout: 3s
       retries: 12
 
+  backend-2:
+    extends:
+      service: backend-1
+    environment:
+      INSTANCE_ID: ${BACKEND_2_INSTANCE_ID:-backend-2}
+
+  backend-3:
+    extends:
+      service: backend-1
+    environment:
+      INSTANCE_ID: ${BACKEND_3_INSTANCE_ID:-backend-3}
+
   frontend:
     build:
       context: ./frontend
     depends_on:
-      backend:
+      backend-1:
         condition: service_healthy
     ports:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-5173}:80"
