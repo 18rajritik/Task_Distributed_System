@@ -34,6 +34,7 @@ def ensure_indexes(db: Database) -> None:
     db.team_comments.create_index([("project_id", ASCENDING), ("task_id", ASCENDING), ("created_at", ASCENDING)])
     db.team_events.create_index([("project_id", ASCENDING), ("at", DESCENDING)])
     db.team_events.create_index("event_id", unique=True)
+    db.team_replay_baselines.create_index("baseline_at")
     db.team_notifications.create_index([("recipient", ASCENDING), ("event_id", ASCENDING)], unique=True)
     db.team_notifications.create_index([("recipient", ASCENDING), ("read_at", ASCENDING), ("created_at", DESCENDING)])
     db.tasks.create_index("task_id", unique=True)

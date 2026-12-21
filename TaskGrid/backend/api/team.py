@@ -83,6 +83,16 @@ class SystemHealth(BaseModel):
     recoveries: list[dict]
 
 
+class ReplayBoard(BaseModel):
+    project_id: str
+    at: datetime
+    baseline_at: datetime
+    complete_from: datetime
+    read_only: bool = True
+    tasks: list[dict]
+    events: list[dict]
+
+
 class FailureSimulation(BaseModel):
     action: Literal["kill_worker", "pause_worker", "recover_worker", "delay_heartbeat", "force_timeout", "duplicate_message", "stop_scheduler"]
     target: str = Field(default="", max_length=160)
@@ -626,7 +636,28 @@ def write_task(db, row, task, previous, actor):
         )
     row["tasks"] = [item for item in row["tasks"] if item["id"] != task["id"]] + [task]
     save(db, row, tasks=row["tasks"], activity=row["activity"][-1000:])
+    append_event(db, project_id=row["_id"], entity_id=task["id"], actor_id=actor.id, event_type="task.updated" if previous else "task.created", payload={"task": task, "changes": changes})
     return task_view(row, task)
+
+
+@router.get(PROJECT + "/replay", response_model=ReplayBoard)
+def replay_board(project_id: str, at: datetime, actor: Actor, db: DatabaseDependency) -> ReplayBoard:
+    row = project(db, project_id, actor)
+    baseline = db.team_replay_baselines.find_one({"_id": project_id})
+    if baseline is None:
+        baseline_at = utc_now()
+        db.team_replay_baselines.insert_one({"_id": project_id, "baseline_at": baseline_at, "tasks": row.get("tasks", [])})
+        baseline = {"baseline_at": baseline_at, "tasks": row.get("tasks", [])}
+    baseline_at = baseline["baseline_at"]
+    if at < baseline_at:
+        raise HTTPException(416, f"History is only complete from {baseline_at.isoformat()}")
+    events = list(db.team_events.find({"project_id": project_id, "at": {"$lte": at}}, {"_id": 0}).sort("at", 1))
+    tasks = baseline.get("tasks", [])
+    for event in events:
+        task = event.get("payload", {}).get("task")
+        if task:
+            tasks = [item for item in tasks if item.get("id") != task.get("id")] + [task]
+    return ReplayBoard(project_id=project_id, at=at, baseline_at=baseline_at, complete_from=baseline_at, tasks=tasks, events=events)
 
 
 @router.post(PROJECT + "/tasks", status_code=201)

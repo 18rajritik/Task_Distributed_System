@@ -123,3 +123,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Simulation is refused unless `TASKGRID_DEMO_MODE=true` and the environment is not production. No Docker socket or process-kill mechanism is used.
 - The System Health page discovers demo mode from the API and shows labelled, confirmation-gated controls.
 - Worker/scheduler processes do not yet consume every fault flag, so automatic reassignment and stale-result rejection require the scheduler/worker fault-consumer phase.
+
+## Step 8 — Historical board replay
+
+- Task writes now append task events with the complete task payload and change set.
+- Added a per-project replay baseline and `GET /api/team/projects/{project_id}/replay?at=...`. Requests before the baseline are rejected with `416`; no pre-baseline history is fabricated.
+- Added a read-only frontend replay control with date/time selection and baseline completeness messaging.
+- Project/member changes are not yet uniformly event-wrapped, so replay is complete for task changes after the baseline but member/project historical reconstruction remains partial.

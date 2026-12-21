@@ -58,6 +58,12 @@ function SystemHealth({ token }: { token: string }) {
   return <section className="team-surface"><div className="team-board-head"><div><h2>System Health</h2><p className="team-muted">Admin-only live infrastructure status. Refreshes every 5 seconds.</p></div><button onClick={() => void load()}>Refresh</button></div>{health.demo_mode && <section className="team-note"><strong>Demo simulation</strong><p>Short-lived fault flags only; no Docker or process access.</p><div className="team-actions">{['pause_worker', 'delay_heartbeat', 'force_timeout', 'stop_scheduler', 'recover_worker'].map(action => <button key={action} onClick={() => void simulate(action)}>{action.replaceAll('_', ' ')}</button>)}</div></section>}<div className="team-health-grid">{checks.map(([name, item]: any) => <article className="team-health-card" key={name}><strong>{name}</strong><span className={`team-health-${item.status}`}>{item.status}</span>{item.detail && <small>{item.detail}</small>}</article>)}</div><h3>Backend instances</h3>{!health.instances.length ? <p className="team-empty">No backend heartbeat is currently visible.</p> : <ul>{health.instances.map((item: any) => <li key={item.id}>{item.id} · {item.status} · {new Date(item.last_heartbeat).toLocaleTimeString()}</li>)}</ul>}</section>
 }
 
+function HistoricalReplay({ project, token }: { project: Project; token: string }) {
+  const [at, setAt] = useState(new Date().toISOString().slice(0, 16)); const [result, setResult] = useState<any>(); const [error, setError] = useState('')
+  async function replay() { try { setError(''); setResult(await teamRequest(`${pp(project.id)}/replay?at=${encodeURIComponent(new Date(at).toISOString())}`, token)) } catch (e) { setError(displayError(e)) } }
+  return <section className="team-surface"><div className="team-board-head"><div><h3>Historical board replay</h3><p className="team-muted">Read-only reconstruction. Complete history starts at the recorded baseline.</p></div><label>Time<input type="datetime-local" value={at} onChange={e => setAt(e.target.value)} /></label><button onClick={() => void replay()}>Replay</button></div>{error && <p className="team-error" role="alert">{error}</p>}{result && <p className="team-note">Read-only board at {new Date(result.at).toLocaleString()} · history complete from {new Date(result.complete_from).toLocaleString()} · {result.tasks.length} tasks · {result.events.length} events</p>}</section>
+}
+
 function Auth({ onSession, expired }: { onSession: (s: Session) => void; expired: boolean }) {
   const [email, setEmail] = useState('')
   const [sent, setSent] = useState(false)
@@ -334,6 +340,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
             </form>}
             {create && isLead && <section className="team-surface"><h2>New task</h2><TaskForm key={project.id} project={project} tasks={projectTasks} submit={body => action(() => teamRequest(pp(project.id) + '/tasks', token, 'POST', body), () => setCreate(false))} busy={busy} /><button className="team-link" onClick={() => setCreate(false)}>Cancel</button></section>}
             <ProjectBoard project={project} tasks={projectTasks} allProjects={data.projects} open={openTask} action={action} token={token} />
+            <HistoricalReplay project={project} token={token} />
           </>}
           {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} userEmail={data.me.email ?? data.me.id} lead={isLead} busy={busy} token={token} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
           {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} presence={presence} collab={collab} signal={(kind, target) => socketRef.current?.send(JSON.stringify({ kind, target }))} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
