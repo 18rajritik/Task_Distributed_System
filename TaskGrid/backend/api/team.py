@@ -130,11 +130,11 @@ def simulate_failure(body: FailureSimulation, db: DatabaseDependency, pools: Res
         raise HTTPException(403, "Administrator permission required")
     if not settings.taskgrid_demo_mode or settings.app_env == "production":
         raise HTTPException(409, "Failure simulation is disabled outside demo mode")
-    key = f"taskgrid:demo-fault:{body.action}:{body.target or 'global'}"
+    target = body.target or "global"
     if body.action == "recover_worker":
-        pools.redis.delete(key)
+        pools.database.demo_faults.delete_many({"target": target})
     else:
-        pools.redis.setex(key, 120, "1")
+        pools.database.demo_faults.update_one({"type": body.action, "target": target}, {"$set": {"type": body.action, "target": target, "expires_at": utc_now() + timedelta(seconds=120), "creator": actor.get("_id"), "created_at": utc_now()}}, upsert=True)
     db.team_system_audit.insert_one({"actor": actor.get("_id"), "action": body.action, "target": body.target, "at": utc_now(), "demo": True})
     return {"ok": True, "action": body.action, "target": body.target, "simulation": True}
 

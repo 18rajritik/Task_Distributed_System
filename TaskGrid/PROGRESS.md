@@ -183,3 +183,9 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 
 - Audited project/member/invite/task/comment/chat mutation routes. Task and comment mutations already use the shared append-event/outbox path in most cases; project creation, member profile changes, invitations, joins and chat still need to be converted consistently.
 - The current codebase does not yet satisfy the strict exactly-one-event invariant for every mutation. This remains partial because the existing embedded-project compare-and-set writes are not wrapped in a Mongo transaction/outbox transaction.
+
+## Step 16 — Demo fault consumption
+
+- Replaced Redis-only demo flags with MongoDB TTL fault records containing type, target, expiry, creator and audit information.
+- Added automatic expiry and recovery deletion. Worker execution now checks kill, pause and force-timeout flags before starting an attempt, and ignores all flags unless demo mode is enabled outside production.
+- Scheduler heartbeat, Redis-disconnect, duplicate-message and before-commit/before-publish hooks remain incomplete; these require explicit integration points in the scheduler and worker transport loops.

@@ -39,6 +39,8 @@ def ensure_indexes(db: Database) -> None:
     db.team_replay_baselines.create_index("baseline_at")
     db.team_template_requests.create_index("created_at")
     db.team_system_audit.create_index([("at", DESCENDING), ("actor", ASCENDING)])
+    db.demo_faults.create_index("expires_at", expireAfterSeconds=0)
+    db.demo_faults.create_index([("type", ASCENDING), ("target", ASCENDING)], unique=True)
     db.team_notifications.create_index([("recipient", ASCENDING), ("event_id", ASCENDING)], unique=True)
     db.team_notifications.create_index([("recipient", ASCENDING), ("read_at", ASCENDING), ("created_at", DESCENDING)])
     db.team_notifications.create_index([("status", ASCENDING), ("next_attempt_at", ASCENDING)])
