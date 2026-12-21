@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     websocket_auth_token: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     health_admin_emails: str = ""
+    taskgrid_demo_mode: bool = False
 
     @model_validator(mode="after")
     def validate_deployment(self) -> "Settings":

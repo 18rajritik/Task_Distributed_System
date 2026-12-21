@@ -71,6 +71,7 @@ class HealthState(BaseModel):
 
 
 class SystemHealth(BaseModel):
+    demo_mode: bool
     instances: list[dict]
     leader: HealthState
     queue_length: HealthState
@@ -80,6 +81,11 @@ class SystemHealth(BaseModel):
     websocket_connections: HealthState
     failures: list[dict]
     recoveries: list[dict]
+
+
+class FailureSimulation(BaseModel):
+    action: Literal["kill_worker", "pause_worker", "recover_worker", "delay_heartbeat", "force_timeout", "duplicate_message", "stop_scheduler"]
+    target: str = Field(default="", max_length=160)
 
 
 def digest(token):
@@ -93,6 +99,23 @@ def _team_actor(db, credentials):
     if not row:
         raise HTTPException(401, "Sign in required")
     return db.team_users.find_one({"_id": row["user_id"]})
+
+
+@router.post("/system-health/simulate")
+def simulate_failure(body: FailureSimulation, db: DatabaseDependency, pools: ResourcesDependency, settings: SettingsDependency, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> dict:
+    actor = _team_actor(db, auth)
+    admins = {email.strip().lower() for email in settings.health_admin_emails.split(",") if email.strip()}
+    if not actor or (actor.get("email") or actor.get("_id", "")).lower() not in admins:
+        raise HTTPException(403, "Administrator permission required")
+    if not settings.taskgrid_demo_mode or settings.app_env == "production":
+        raise HTTPException(409, "Failure simulation is disabled outside demo mode")
+    key = f"taskgrid:demo-fault:{body.action}:{body.target or 'global'}"
+    if body.action == "recover_worker":
+        pools.redis.delete(key)
+    else:
+        pools.redis.setex(key, 120, "1")
+    db.team_system_audit.insert_one({"actor": actor.get("_id"), "action": body.action, "target": body.target, "at": utc_now(), "demo": True})
+    return {"ok": True, "action": body.action, "target": body.target, "simulation": True}
 
 
 @router.get("/system-health", response_model=SystemHealth)
@@ -110,7 +133,7 @@ def system_health(db: DatabaseDependency, pools: ResourcesDependency, settings: 
     mongo = pools.check_mongodb()
     redis = pools.check_redis()
     workers = db.workers.count_documents({"last_heartbeat": {"$gte": now - timedelta(seconds=settings.worker_timeout_seconds)}})
-    return SystemHealth(instances=instances, leader=HealthState(status="unknown", detail="Scheduler leadership is not exposed by the current scheduler process"), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
+    return SystemHealth(demo_mode=settings.taskgrid_demo_mode and settings.app_env != "production", instances=instances, leader=HealthState(status="unknown", detail="Scheduler leadership is not exposed by the current scheduler process"), queue_length=HealthState(status="unknown"), workers=HealthState(status="healthy" if workers else "unknown", detail=str(workers)), redis=HealthState(status="healthy" if redis else "unhealthy"), mongodb=HealthState(status="healthy" if mongo else "unhealthy"), websocket_connections=HealthState(status="unknown"), failures=[], recoveries=[])
 
 
 def auth_request(settings, endpoint, payload):

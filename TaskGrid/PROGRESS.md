@@ -116,3 +116,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added Redis-backed backend instance heartbeats with expiry and a frontend System Health page that refreshes every five seconds.
 - Healthy, unhealthy, and unknown states are rendered explicitly; unavailable metrics are not invented.
 - Scheduler leader election, fencing, queue metrics, and three-replica Nginx deployment remain incomplete because the current scheduler does not yet expose a lease/leader state and the compose file still defines one backend service.
+
+## Step 7 — Demo-only failure simulation
+
+- Added admin-only simulation controls backed by short-lived Redis fault flags and an audited `team_system_audit` record.
+- Simulation is refused unless `TASKGRID_DEMO_MODE=true` and the environment is not production. No Docker socket or process-kill mechanism is used.
+- The System Health page discovers demo mode from the API and shows labelled, confirmation-gated controls.
+- Worker/scheduler processes do not yet consume every fault flag, so automatic reassignment and stale-result rejection require the scheduler/worker fault-consumer phase.
