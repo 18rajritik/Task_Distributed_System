@@ -150,11 +150,17 @@ class Invite(BaseModel):
 
 
 def project_view(row):
+    # Legacy documents may contain duplicate embedded memberships. Treat user_id
+    # as the stable identity and keep the first record so the UI never renders a
+    # person twice. The migration endpoint/startup repair can persist this too.
+    unique = {}
+    for member in row.get("members", []):
+        unique.setdefault(member["user_id"], member)
     return Project(
         id=row["_id"],
         name=row["name"],
         timezone=row["timezone"],
-        members=row["members"],
+        members=list(unique.values()),
     )
 
 
@@ -220,7 +226,11 @@ def get_project(project_id: str, actor: Actor, db: DatabaseDependency) -> Projec
 def profile(
     project_id: str, user_id: str, body: Profile, actor: Actor, db: DatabaseDependency
 ) -> Member:
-    row = project(db, project_id, actor, lead=True)
+    row = project(db, project_id, actor)
+    if actor.id != user_id and not any(
+        m["user_id"] == actor.id and m["role"] == "lead" for m in row["members"]
+    ):
+        raise HTTPException(403, "Project lead required to edit another member")
     for item in row["members"]:
         if item["user_id"] == user_id:
             item.update(body.model_dump())
@@ -270,7 +280,8 @@ def accept(invite_id: str, actor: Actor, db: DatabaseDependency) -> Project:
     )
     if not row:
         raise HTTPException(404, "Invitation not found")
-    row["members"].append(membership(actor, "member"))
+    if not any(member["user_id"] == actor.id for member in row.get("members", [])):
+        row["members"].append(membership(actor, "member"))
     save(
         db,
         row,

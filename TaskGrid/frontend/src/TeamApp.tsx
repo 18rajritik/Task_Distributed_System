@@ -271,7 +271,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
               </div>)}
             </section>
           </>}
-          {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} lead={isLead} busy={busy} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
+          {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} lead={isLead} busy={busy} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
           {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
           {screen === 'Deadlines' && <Deadlines data={data} open={openTask} />}
           {project && screen === 'Activity' && !selected && <section className="team-surface"><h2>Project activity</h2><History events={activity} project={project} tasks={projectTasks} error={activityError} loading={activityLoading} retry={refresh} /></section>}
@@ -418,7 +418,7 @@ function History({ project, tasks, events, error, loading, retry }: { project: P
   })}</ul>
 }
 
-function Workload({ project, tasks, lead, busy, update }: { project: Project; tasks: Task[]; lead: boolean; busy: boolean; update: (id: string, body: { capacity: number | null; skills: string[] }) => Promise<void> }) {
+function Workload({ project, tasks, userId, lead, busy, update }: { project: Project; tasks: Task[]; userId: string; lead: boolean; busy: boolean; update: (id: string, body: { capacity: number | null; skills: string[] }) => Promise<void> }) {
   const [date, setDate] = useState(() => weekStart(new Date(), project.timezone))
   const dateValue = date ? new Date(date + 'T12:00:00Z') : null
   if (dateValue) dateValue.setUTCDate(dateValue.getUTCDate() - (dateValue.getUTCDay() + 6) % 7)
@@ -435,7 +435,7 @@ function Workload({ project, tasks, lead, busy, update }: { project: Project; ta
         <dl><dt>Assigned</dt><dd>{unknown ? 'Unknown (' + hours(assigned) + ' estimated)' : hours(assigned)}</dd>
         <dt>Weekly capacity</dt><dd>{m.capacity === null ? 'Unknown' : hours(m.capacity)}</dd>
         <dt>Remaining</dt><dd>{unknown || m.capacity === null ? 'Unknown' : hours(m.capacity - assigned)}</dd></dl>
-        {lead && <details><summary>Edit capacity and skills</summary><form className="team-form" onSubmit={e => {
+        {(lead || m.user_id === userId) && <details><summary>{m.user_id === userId && !lead ? 'Edit your capacity and skills' : 'Edit capacity and skills'}</summary><form className="team-form" onSubmit={e => {
           e.preventDefault()
           const values = new FormData(e.currentTarget)
           const capacity = String(values.get('capacity') ?? '')
