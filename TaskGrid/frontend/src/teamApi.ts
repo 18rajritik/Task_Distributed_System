@@ -18,6 +18,11 @@ export interface TaskInput {
   blocker: string
   dependencies: string[]
   required_skill: string | null
+  task_kind?: 'human' | 'compute' | 'hybrid'
+  compute_task_id?: string | null
+  compute_task_type?: string | null
+  compute_payload?: Record<string, unknown>
+  version?: number
 }
 export interface Task extends TaskInput { id: string; project_id: string; blocked: boolean }
 export interface Activity { actor_id: string; task_id: string; at: string; changes: Record<string, { from: unknown; to: unknown }> }

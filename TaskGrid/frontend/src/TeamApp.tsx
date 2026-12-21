@@ -117,6 +117,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
   const [navOpen, setNavOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [chatLoading, setChatLoading] = useState(false)
+  const [conflict, setConflict] = useState(false)
   const refreshGeneration = useRef(0)
   const errorAlert = useRef<HTMLDivElement>(null)
   const project = data?.projects.find(p => p.id === projectId) ?? data?.projects[0]
@@ -166,6 +167,21 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
     }
   }, [refresh])
   useEffect(() => {
+    let pendingG = false
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement
+      if (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setScreen('Projects') }
+      if (event.key.toLowerCase() === 'n') { setScreen('Projects'); setCreate(true) }
+      if (event.key.toLowerCase() === 'r') { void refresh() }
+      if (event.key.toLowerCase() === 'g') { pendingG = true; window.setTimeout(() => { pendingG = false }, 800); return }
+      if (pendingG && event.key.toLowerCase() === 'p') { setScreen('Projects'); pendingG = false }
+      if (pendingG && event.key.toLowerCase() === 'c') { window.location.href = '?workspace=compute'; pendingG = false }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [refresh])
+  useEffect(() => {
     let alive = true
     setActivity([])
     setActivityError('')
@@ -187,7 +203,8 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
     catch (err) {
       if (err instanceof TeamError && err.status === 401) signOut(true)
       else {
-        setError(displayError(err))
+        if (err instanceof TeamError && err.status === 409) setConflict(true)
+        else setError(displayError(err))
         window.requestAnimationFrame(() => errorAlert.current?.focus())
       }
     } finally { setBusy(false) }
@@ -218,6 +235,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
       <main className="team-page">
         <header className="team-heading"><h1>{screen}</h1><button onClick={() => void refresh()}><RefreshCw size={15} /> Refresh</button></header>
         {error && <div className="team-error" role="alert" tabIndex={-1} ref={errorAlert}><CircleAlert size={18} />{error} <button onClick={() => void refresh()}>Retry</button></div>}
+        {conflict && <div className="team-error" role="alert"><strong>This task changed elsewhere.</strong><span>Reload the latest version before saving.</span><button onClick={() => { setConflict(false); void refresh() }}>Reload latest</button><button onClick={() => setConflict(false)}>Keep editing</button></div>}
         {loading && <p className="team-muted" role="status">Loading workspace...</p>}
         {data && <>
           {screen === 'My Work' && <>
@@ -264,12 +282,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
               {inviteSent && <span className="team-note" role="status">In-app invitation sent.</span>}
             </form>}
             {create && isLead && <section className="team-surface"><h2>New task</h2><TaskForm key={project.id} project={project} tasks={projectTasks} submit={body => action(() => teamRequest(pp(project.id) + '/tasks', token, 'POST', body), () => setCreate(false))} busy={busy} /><button className="team-link" onClick={() => setCreate(false)}>Cancel</button></section>}
-            <section className="team-board" aria-label="Project board">
-              {statuses.map(status => <div className="team-column" key={status} data-status={status}>
-                <h3><span className="team-status-dot" />{status}<span className="team-count">{projectTasks.filter(t => t.status === status).length}</span></h3>
-                <TaskList tasks={projectTasks.filter(t => t.status === status)} projects={data.projects} open={openTask} empty="No tasks" compact />
-              </div>)}
-            </section>
+            <ProjectBoard project={project} tasks={projectTasks} allProjects={data.projects} open={openTask} action={action} token={token} />
           </>}
           {project && screen === 'Workload' && <Workload key={project.id} project={project} tasks={projectTasks} userId={data.me.id} lead={isLead} busy={busy} update={(id, body) => action(() => teamRequest(pp(project.id) + '/members/' + encodeURIComponent(id), token, 'PUT', body))} />}
           {project && screen === 'Chat' && <Chat project={project} messages={messages} loading={chatLoading} send={async body => { await teamRequest<ChatMessage>(pp(project.id) + '/messages', token, 'POST', { body }); await loadMessages() }} />}
@@ -314,9 +327,25 @@ function TaskList({ tasks, projects, open, empty, compact }: { tasks: Task[]; pr
   })}</ul>
 }
 
+function ProjectBoard({ project, tasks, allProjects, open, action, token }: { project: Project; tasks: Task[]; allProjects: Project[]; open: (id: string) => void; action: Action; token: string }) {
+  const [query, setQuery] = useState('')
+  const [priority, setPriority] = useState('')
+  const [dragged, setDragged] = useState<string>()
+  const visible = tasks.filter(task => (!query || `${task.title} ${task.description}`.toLowerCase().includes(query.toLowerCase())) && (!priority || String(task.priority) === priority))
+  const done = tasks.filter(t => t.status === 'Done').length
+  async function move(task: Task, status: Status) {
+    if (task.status === status || task.blocked && status === 'Done') return
+    await action(() => teamRequest(pp(project.id) + '/tasks/' + encodeURIComponent(task.id), token, 'PUT', { ...bodyOf(task), status }))
+  }
+  return <>
+    <section className="team-surface team-board-tools"><div className="team-inline"><label>Search tasks<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by title or description" /></label><label>Priority<select value={priority} onChange={e => setPriority(e.target.value)}><option value="">All priorities</option>{[1, 2, 3, 4, 5].map(p => <option key={p}>{p}</option>)}</select></label></div><div className="team-progress"><strong>{done}/{tasks.length || 0} completed</strong><span><i style={{ width: `${tasks.length ? done / tasks.length * 100 : 0}%` }} /></span></div></section>
+    <section className="team-board" aria-label="Project board">{statuses.map(status => <div className="team-column" key={status} data-status={status} onDragOver={e => e.preventDefault()} onDrop={() => { const task = tasks.find(t => t.id === dragged); if (task) void move(task, status); setDragged(undefined) }}><h3><span className="team-status-dot" />{status}<span className="team-count">{visible.filter(t => t.status === status).length}</span></h3><ul className="team-tasks team-compact">{visible.filter(t => t.status === status).map(task => <li key={task.id} draggable onDragStart={() => setDragged(task.id)}><button className="team-task" onClick={() => open(task.id)}><span className="team-task-copy"><strong>{task.title}</strong><span className="team-muted">Priority {task.priority} · {task.assignee ? allProjects.flatMap(p => p.members).find(m => m.user_id === task.assignee)?.name || 'Assigned' : 'Unassigned'}</span></span><ChevronRight size={15} /></button></li>)}</ul>{!visible.some(t => t.status === status) && <p className="team-empty">No tasks</p>}</div>)}</section>
+  </>
+}
+
 function bodyOf(task: Task, assignee = task.assignee): TaskInput {
   const { title, description, due_at, priority, estimated_hours, status, blocker, dependencies, required_skill } = task
-  return { title, description, due_at, priority, estimated_hours, status, blocker, dependencies, required_skill, assignee }
+  return { title, description, due_at, priority, estimated_hours, status, blocker, dependencies, required_skill, assignee, task_kind: task.task_kind, compute_task_id: task.compute_task_id, compute_task_type: task.compute_task_type, compute_payload: task.compute_payload, version: task.version }
 }
 
 function localInput(iso: string) {
@@ -336,6 +365,9 @@ function TaskForm({ task, project, tasks, submit, busy }: { task?: Task; project
       priority: Number(field('priority')), estimated_hours: field('estimated_hours') === '' ? null : Number(field('estimated_hours')),
       status: (field('status') || 'To Do') as Status, blocker: task?.blocker ?? '',
       dependencies: values.getAll('dependencies').map(String), required_skill: field('required_skill').trim() || null,
+      task_kind: field('task_kind') as 'human' | 'compute' | 'hybrid',
+      compute_task_type: field('compute_task_type') || null,
+      compute_payload: (() => { try { return JSON.parse(field('compute_payload') || '{}') } catch { return {} } })(),
     })
   }}>
     <label>Title<input name="title" defaultValue={task?.title} required maxLength={140} /></label>
@@ -346,9 +378,12 @@ function TaskForm({ task, project, tasks, submit, busy }: { task?: Task; project
       <label>Priority<select name="priority" defaultValue={task?.priority ?? 3}>{[1, 2, 3, 4, 5].map(n => <option key={n}>{n}</option>)}</select></label>
       <label>Estimated hours<input name="estimated_hours" type="number" min="0" max="168" step="any" defaultValue={task?.estimated_hours ?? ''} /></label>
       <label>Required skill<input name="required_skill" defaultValue={task?.required_skill ?? ''} maxLength={140} /></label>
+      <label>Task type<select name="task_kind" defaultValue={task?.task_kind ?? 'human'}><option value="human">Human</option><option value="compute">Compute</option><option value="hybrid">Hybrid</option></select></label>
+      <label>Compute workload<select name="compute_task_type" defaultValue={task?.compute_task_type ?? 'fibonacci'}><option value="fibonacci">Fibonacci</option><option value="prime_count">Prime count</option><option value="factorial">Factorial</option><option value="array_sort">Array sort</option><option value="sha256">SHA-256</option><option value="delay">Delay</option></select></label>
       {task && <label>Status<select name="status" defaultValue={task.status}>{statuses.map(status => <option key={status}>{status}</option>)}</select></label>}
     </div>
     <label>Dependencies<select name="dependencies" multiple defaultValue={task?.dependencies ?? []}>{tasks.filter(t => t.id !== task?.id).map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
+    <label>Compute payload (JSON)<textarea name="compute_payload" defaultValue={JSON.stringify(task?.compute_payload ?? (task?.compute_task_type === 'fibonacci' ? { n: 20 } : {}), null, 2)} rows={3} /></label>
     <button className="team-primary" disabled={busy}>{task ? 'Save task' : 'Create task'}</button>
   </form>
 }
@@ -369,6 +404,7 @@ function TaskDetail({ task, project, tasks, user, token, close, events, activity
     <header className="team-board-head"><div><p className="team-muted">{project.name}</p><h2>{task.title}</h2></div><button onClick={close}>Close details</button></header>
     <p>{task.description || 'No description.'}</p>
     <div className="team-pills"><span className="team-pill">{task.status}</span><span className="team-pill">{assignee?.name ?? 'Unassigned'}</span><span className="team-pill">Due {formatDue(task.due_at, project.timezone)}</span>{taskFlags(task).map(f => <span key={f} className="team-pill team-warning">{f}</span>)}</div>
+    {task.task_kind !== 'human' && <section className="team-note"><h3>Distributed execution</h3><p>{task.compute_task_id ? <>Linked compute job <code>{task.compute_task_id}</code>. Open the Compute console to monitor the worker, lease and result.</> : 'This task is ready to run on the worker pool.'}</p>{lead && !task.compute_task_id && <button className="team-primary" disabled={busy} onClick={() => void action(() => teamRequest(pp(project.id) + '/tasks/' + encodeURIComponent(task.id) + '/run', token, 'POST', { task_type: task.compute_task_type || 'fibonacci', payload: task.compute_payload || { n: 20 }, priority: task.priority }))}>Run on workers</button>}</section>}
     {(task.blocker || task.dependencies.length > 0) && <section className="team-note"><h3>Blockers and dependencies</h3>{task.blocker && <p>{task.blocker}</p>}
       <ul>{task.dependencies.map(id => {
         const dependency = tasks.find(t => t.id === id)
