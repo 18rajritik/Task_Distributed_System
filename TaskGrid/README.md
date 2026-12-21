@@ -39,6 +39,10 @@ Copy-Item .env.example .env
 
 Open http://127.0.0.1:8000/docs. The sample Redis endpoint uses the Compose hostname. The execution task also needs a reachable MongoDB endpoint. The API lifespan manages the MongoDB and Redis connection pools. Set reachable URLs before running future integration tests. CORS origins are comma-separated. In production inject a unique key generated with Python's secrets.token_urlsafe(32).
 
+### Render deployment
+
+Configure the service to deploy the branch that contains the intended release (currently `taskgrid-v2`). Set `APP_ENV=production`, `MONGO_URI` to the private MongoDB connection string, and both `REDIS_URL` and `CELERY_RESULT_BACKEND` to the real private Redis URLs supplied by the Render Key Value/Redis service. Do not paste the placeholder `<render_key_value_internal_host>` into an environment variable. The API exposes `GET /health/live` for liveness and `GET /health/ready` for readiness; the latter reports Redis as unavailable until the Redis URL is reachable. Keep the backend's public port behind the platform proxy and use `/health/live` as the platform health-check path.
+
 ~~~powershell
 .\.venv\Scripts\python.exe -m pytest backend/tests
 .\.venv\Scripts\python.exe -m ruff check --target-version py312 backend

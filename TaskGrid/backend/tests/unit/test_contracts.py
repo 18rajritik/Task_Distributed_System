@@ -24,6 +24,17 @@ def test_placeholder_rejected_in_production():
         Settings(_env_file=None, app_env="production", internal_api_key=LOCAL_SECRET)
 
 
+def test_redis_platform_placeholder_rejected_in_production():
+    with pytest.raises(ValidationError, match="real Redis URLs"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            internal_api_key="test-production-key-with-enough-entropy-1234",
+            redis_url="redis://<render_key_value_internal_host>:6379/0",
+            celery_result_backend="redis://<render_key_value_internal_host>:6379/1",
+        )
+
+
 @pytest.mark.parametrize("payload", [{"n": "5"}, {"n": 79}, {"n": 4, "code": "x"}])
 def test_invalid_fibonacci_payload(payload):
     with pytest.raises(ValidationError):
