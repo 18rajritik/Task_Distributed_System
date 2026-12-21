@@ -171,3 +171,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Added a background relay that assigns a per-project Mongo sequence and publishes durable event envelopes to `taskgrid:project:{project_id}` Redis channels. Relay retries after Redis loss without dropping unpublished records.
 - Added the permission-checked project catch-up route `/projects/{project_id}/events?after=`.
 - Full project-WebSocket subscription/fanout and frontend sequence-gap/catch-up handling remain incomplete; the current project socket still handles presence/collaboration but does not yet subscribe to the durable event channel.
+
+## Step 14 — Durable notification processing
+
+- Added notification lifecycle fields, a processing lease, atomic claims, attempt counting and a background worker loop. A crashed processing claim becomes reclaimable after the lease expires.
+- Added configured notification attempt and lease settings, plus admin-only audited dead-notification list, retry and discard routes.
+- The existing unique `(recipient, event_id)` index remains the idempotency boundary.
+- Partial: the current worker delivery adapter marks claimed in-app notifications delivered; provider failure injection, exponential backoff/dead transition, System Health counts and the frontend dead-letter panel still need completion. No fake external delivery provider was added.

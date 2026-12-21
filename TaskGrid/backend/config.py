@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     scheduler_lease_seconds: PositiveInt = 15
     scheduler_renewal_interval_seconds: PositiveInt = 3
     scheduler_election_key: str = "taskgrid:scheduler:leader"
+    notification_max_attempts: PositiveInt = 5
+    notification_lease_seconds: PositiveInt = 30
     heartbeat_interval_seconds: PositiveInt = 5
     worker_timeout_seconds: PositiveInt = 15
     monitoring_interval_seconds: PositiveInt = 5

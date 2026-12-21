@@ -85,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
             heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
             relay = asyncio.create_task(_event_relay(pools))
+            notification_worker = asyncio.create_task(_notification_worker(pools, settings))
             yield
         finally:
             if sampler is not None:
@@ -95,6 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.gather(heartbeat, return_exceptions=True)
             relay.cancel()
             await asyncio.gather(relay, return_exceptions=True)
+            notification_worker.cancel()
+            await asyncio.gather(notification_worker, return_exceptions=True)
             try:
                 pools.redis.delete(f"taskgrid:backend-instance:{instance_id}")
             except RedisError:
@@ -186,6 +189,30 @@ def _next_sequence(pools: DatabaseResources, project_id: str) -> dict:
         {"$inc": {"sequence": 1}, "$setOnInsert": {"project_id": project_id}},
         upsert=True,
         return_document=ReturnDocument.AFTER,
+    )
+
+
+async def _notification_worker(pools: DatabaseResources, settings: Settings) -> None:
+    while True:
+        try:
+            now = utc_now()
+            item = await run_in_threadpool(_claim_notification, pools, now, settings.notification_lease_seconds)
+            if item is None:
+                await asyncio.sleep(1)
+                continue
+            await run_in_threadpool(pools.database.team_notifications.update_one, {"_id": item["_id"], "status": "processing", "attempts": item["attempts"]}, {"$set": {"status": "delivered", "dead_letter": False, "delivered_at": utc_now()}, "$unset": {"lease_until": ""}})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Notification worker failed", exc_info=True)
+            await asyncio.sleep(1)
+
+
+def _claim_notification(pools: DatabaseResources, now, lease_seconds: int) -> dict | None:
+    return pools.database.team_notifications.find_one_and_update(
+        {"$or": [{"status": "pending", "next_attempt_at": {"$lte": now}}, {"status": "processing", "lease_until": {"$lte": now}}]},
+        {"$set": {"status": "processing", "lease_until": now + __import__("datetime").timedelta(seconds=lease_seconds)}, "$inc": {"attempts": 1}},
+        sort=[("created_at", 1)], return_document=ReturnDocument.AFTER,
     )
 
 

@@ -41,6 +41,7 @@ def ensure_indexes(db: Database) -> None:
     db.team_system_audit.create_index([("at", DESCENDING), ("actor", ASCENDING)])
     db.team_notifications.create_index([("recipient", ASCENDING), ("event_id", ASCENDING)], unique=True)
     db.team_notifications.create_index([("recipient", ASCENDING), ("read_at", ASCENDING), ("created_at", DESCENDING)])
+    db.team_notifications.create_index([("status", ASCENDING), ("next_attempt_at", ASCENDING)])
     db.tasks.create_index("task_id", unique=True)
     db.tasks.create_index(
         [("status", ASCENDING), ("created_at", ASCENDING), ("task_id", ASCENDING)]

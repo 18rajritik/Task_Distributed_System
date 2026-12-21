@@ -14,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
 
+from ..config import Settings
 from ..constants import TaskType
 from ..dependencies import DatabaseDependency, ResourcesDependency, SettingsDependency
 from ..models.task import TaskSubmission
@@ -363,6 +364,9 @@ class Notification(BaseModel):
     attempts: int = 0
     dead_letter: bool = False
     created_at: datetime
+    status: Literal["pending", "processing", "delivered", "failed", "dead"] = "pending"
+    last_error: str | None = None
+    next_attempt_at: datetime | None = None
 
 
 class InviteInput(BaseModel):
@@ -427,7 +431,7 @@ def consume_notification_event(db, event_id: str, project_id: str, event_type: s
     if not recipient:
         return
     now = utc_now()
-    notification = {"_id": uuid4().hex, "id": uuid4().hex, "recipient": recipient, "event_id": event_id, "kind": "mention", "title": "You were mentioned", "body": "You were mentioned in a task comment.", "project_id": project_id, "task_id": payload.get("task_id"), "comment_id": payload.get("comment_id"), "read_at": None, "attempts": 1, "dead_letter": False, "created_at": now}
+    notification = {"_id": uuid4().hex, "id": uuid4().hex, "recipient": recipient, "event_id": event_id, "kind": "mention", "title": "You were mentioned", "body": "You were mentioned in a task comment.", "project_id": project_id, "task_id": payload.get("task_id"), "comment_id": payload.get("comment_id"), "read_at": None, "attempts": 0, "dead_letter": False, "status": "pending", "next_attempt_at": now, "created_at": now}
     try:
         db.team_notifications.insert_one(notification)
     except DuplicateKeyError:
@@ -968,6 +972,36 @@ def notifications(actor: Actor, db: DatabaseDependency, limit: int = 50, skip: i
     limit = min(max(limit, 1), 100)
     rows = db.team_notifications.find({"recipient": actor.id, "dead_letter": False}).sort("created_at", -1).skip(max(skip, 0)).limit(limit)
     return [Notification.model_validate(item) for item in rows]
+
+
+def _require_admin(actor: Actor, settings: Settings) -> None:
+    admins = {email.strip().lower() for email in settings.health_admin_emails.split(",") if email.strip()}
+    if actor.email.lower() not in admins:
+        raise HTTPException(403, "Administrator permission required")
+
+
+@router.get("/admin/notifications/dead")
+def dead_notifications(actor: Actor, db: DatabaseDependency, settings: SettingsDependency) -> list[Notification]:
+    _require_admin(actor, settings)
+    return [Notification.model_validate(item) for item in db.team_notifications.find({"status": "dead"}).sort("created_at", -1).limit(200)]
+
+
+@router.post("/admin/notifications/{notification_id}/retry")
+def retry_dead_notification(notification_id: str, actor: Actor, db: DatabaseDependency, settings: SettingsDependency) -> dict:
+    _require_admin(actor, settings)
+    result = db.team_notifications.update_one({"_id": notification_id, "status": "dead"}, {"$set": {"status": "pending", "dead_letter": False, "attempts": 0, "next_attempt_at": utc_now()}, "$unset": {"last_error": "", "lease_until": ""}})
+    if not result.modified_count: raise HTTPException(404, "Dead notification not found")
+    db.team_system_audit.insert_one({"actor": actor.id, "action": "notification.retry", "notification_id": notification_id, "at": utc_now()})
+    return {"ok": True}
+
+
+@router.delete("/admin/notifications/{notification_id}")
+def discard_dead_notification(notification_id: str, actor: Actor, db: DatabaseDependency, settings: SettingsDependency) -> dict:
+    _require_admin(actor, settings)
+    result = db.team_notifications.delete_one({"_id": notification_id, "status": "dead"})
+    if not result.deleted_count: raise HTTPException(404, "Dead notification not found")
+    db.team_system_audit.insert_one({"actor": actor.id, "action": "notification.discard", "notification_id": notification_id, "at": utc_now()})
+    return {"ok": True}
 
 
 @router.get("/notifications/unread-count")
