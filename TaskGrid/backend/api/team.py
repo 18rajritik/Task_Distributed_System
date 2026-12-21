@@ -312,7 +312,8 @@ class TaskInput(Progress):
     compute_task_id: str | None = None
     compute_task_type: str | None = None
     compute_payload: dict = Field(default_factory=dict)
-    version: int = Field(default=1, ge=1)
+    # Optional for legacy clients; new clients send the last-read version.
+    version: int | None = Field(default=None, ge=1)
 
 
 class Task(TaskInput):
@@ -367,9 +368,9 @@ def validate_task(row, task):
 
 
 def write_task(db, row, task, previous, actor):
-    expected = int(task.get("version", 1))
+    expected = task.get("version")
     current = int(previous.get("version", 1)) if previous else 1
-    if previous and expected != current:
+    if previous and expected is not None and int(expected) != current:
         raise HTTPException(409, "Task changed since you opened it. Reload the latest version before saving.")
     task["version"] = current + 1 if previous else 1
     task.setdefault("created_by", actor.id)
