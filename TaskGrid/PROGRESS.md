@@ -137,3 +137,10 @@ This file tracks the implementation of the full distributed-systems roadmap. Exi
 - Existing cycle rejection remains active; the analysis also rejects a cycle if corrupted data bypasses normal task validation.
 - Finished tasks contribute zero remaining duration and missing estimates are reported rather than guessed.
 - Added a keyboard-readable list view with critical-path and blocked highlights. A visual node canvas is not yet included; the list is the mobile/accessibility fallback and current primary view.
+
+## Step 10 — Project templates
+
+- Added six server-owned templates: software sprint, distributed data processing, research, ML pipeline, incident response, and course project.
+- Added idempotent `POST /api/team/projects/from-template` requiring `Idempotency-Key`; retries return the existing project.
+- Templates create dependencies, required skills, review steps, and due dates from the selected start date in one project insert. Compute work is not auto-run.
+- Added template picker and start-date controls to New project.

@@ -317,13 +317,14 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
               const form = e.currentTarget
               const fields = new FormData(form)
               void action(async () => {
-                const p = await teamRequest<Project>('/projects', token, 'POST', { name: fields.get('name'), timezone: fields.get('timezone') })
+                const template = String(fields.get('template') ?? '')
+                const p = template ? await teamRequest<Project>('/projects/from-template', token, 'POST', { name: fields.get('name'), timezone: fields.get('timezone'), template, start_date: new Date(String(fields.get('start_date'))).toISOString() }, crypto.randomUUID()) : await teamRequest<Project>('/projects', token, 'POST', { name: fields.get('name'), timezone: fields.get('timezone') })
                 setProjectId(p.id)
                 setActive(undefined)
                 setCreate(false)
                 form.reset()
               })
-            }}><label>Project name<input name="name" required maxLength={140} /></label><label>Time zone<input name="timezone" defaultValue={zone} required /></label><button className="team-primary" disabled={busy}>Create project</button></form>
+            }}><label>Project name<input name="name" required maxLength={140} /></label><label>Template<select name="template"><option value="">Blank project</option><option value="software_sprint">Software sprint</option><option value="distributed_data_processing">Distributed data processing</option><option value="research">Research</option><option value="ml_pipeline">ML pipeline</option><option value="incident_response">Incident response</option><option value="course_project">Course project</option></select></label><label>Start date<input name="start_date" type="date" defaultValue={new Date().toISOString().slice(0, 10)} /></label><label>Time zone<input name="timezone" defaultValue={zone} required /></label><button className="team-primary" disabled={busy}>Create project</button></form>
           </section>}
           {screen !== 'My Work' && screen !== 'Deadlines' && (project ? <label className="team-project-select">Project
             <select value={project.id} onChange={e => { setProjectId(e.target.value); setActive(undefined); setCreate(false) }}>

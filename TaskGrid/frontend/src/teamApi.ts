@@ -36,10 +36,11 @@ export class TeamError extends Error {
   constructor(public readonly status: number, message: string) { super(message) }
 }
 
-export async function teamRequest<T>(path: string, token?: string | null, method = 'GET', body?: unknown): Promise<T> {
+export async function teamRequest<T>(path: string, token?: string | null, method = 'GET', body?: unknown, idempotencyKey?: string): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' })
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
+  if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey)
   const response = await fetch(API + '/api/team' + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   })

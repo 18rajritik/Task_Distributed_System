@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
@@ -294,6 +294,11 @@ class ProjectInput(BaseModel):
     timezone: str = Field(default="UTC", max_length=100)
 
 
+class TemplateProjectInput(ProjectInput):
+    template: Literal["software_sprint", "distributed_data_processing", "research", "ml_pipeline", "incident_response", "course_project"]
+    start_date: datetime
+
+
 class Profile(BaseModel):
     capacity: Hours | None = None
     skills: list[Name] = Field(default_factory=list, max_length=30)
@@ -462,6 +467,42 @@ def create_project(body: ProjectInput, actor: Actor, db: DatabaseDependency) -> 
         "messages": [],
     }
     db.team_projects.insert_one(row)
+    return project_view(row)
+
+
+TEMPLATES = {
+    "software_sprint": [("Plan sprint", 0, [], ["planning"]), ("Implement feature", 2, [0], ["development"]), ("Review and test", 4, [1], ["testing"]), ("Release", 5, [2], ["release"])],
+    "distributed_data_processing": [("Define data contract", 0, [], ["data"]), ("Build producer", 2, [0], ["distributed-systems"]), ("Build processor", 4, [1], ["distributed-systems"]), ("Validate results", 6, [2], ["testing"])],
+    "research": [("Research question", 0, [], ["research"]), ("Literature review", 3, [0], ["analysis"]), ("Run study", 7, [1], ["research"]), ("Write findings", 10, [2], ["writing"])],
+    "ml_pipeline": [("Prepare data", 0, [], ["data"]), ("Train model", 4, [0], ["machine-learning"]), ("Evaluate model", 7, [1], ["machine-learning"]), ("Deploy model", 9, [2], ["deployment"])],
+    "incident_response": [("Triage incident", 0, [], ["incident-response"]), ("Mitigate impact", 1, [0], ["operations"]), ("Verify recovery", 2, [1], ["testing"]), ("Write postmortem", 5, [2], ["writing"])],
+    "course_project": [("Choose topic", 0, [], ["planning"]), ("Build prototype", 5, [0], ["development"]), ("Peer review", 10, [1], ["review"]), ("Final presentation", 14, [2], ["presentation"])],
+}
+
+
+@router.get("/project-templates")
+def project_templates() -> list[dict]:
+    return [{"id": key, "name": key.replace("_", " ").title(), "tasks": [{"title": item[0], "days": item[1], "skills": item[3]} for item in value]} for key, value in TEMPLATES.items()]
+
+
+@router.post("/projects/from-template", status_code=201)
+def create_from_template(body: TemplateProjectInput, actor: Actor, db: DatabaseDependency, idempotency_key: Annotated[str | None, Header()] = None) -> Project:
+    if not idempotency_key:
+        raise HTTPException(400, "Idempotency-Key is required")
+    prior = db.team_template_requests.find_one({"_id": idempotency_key})
+    if prior:
+        existing = db.team_projects.find_one({"_id": prior["project_id"]})
+        if existing: return project_view(existing)
+    try: ZoneInfo(body.timezone)
+    except (ValueError, ZoneInfoNotFoundError): raise HTTPException(422, "Invalid IANA time zone") from None
+    definitions = TEMPLATES[body.template]
+    tasks = []
+    for index, (title, days, dependencies, skills) in enumerate(definitions):
+        tasks.append({"id": uuid4().hex, "title": title, "description": "", "assignee": None, "due_at": (body.start_date + timedelta(days=days)).isoformat(), "priority": 3, "estimated_hours": None, "status": "To Do", "blocker": "", "dependencies": [tasks[item]["id"] for item in dependencies], "required_skill": skills[0], "task_kind": "human", "compute_task_id": None, "compute_task_type": None, "compute_payload": {}, "version": 1, "created_by": actor.id, "execution_state": "idle"})
+    row = {"_id": uuid4().hex, "name": body.name, "timezone": body.timezone, "revision": 0, "members": [membership(actor, "lead")], "invites": [], "tasks": tasks, "activity": [], "messages": []}
+    db.team_projects.insert_one(row)
+    db.team_template_requests.insert_one({"_id": idempotency_key, "project_id": row["_id"], "created_at": utc_now()})
+    append_event(db, project_id=row["_id"], entity_id=row["_id"], actor_id=actor.id, event_type="project.template_created", payload={"template": body.template, "task_ids": [task["id"] for task in tasks]})
     return project_view(row)
 
 
