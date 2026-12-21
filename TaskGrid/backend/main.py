@@ -76,8 +76,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         notification_worker = None
         try:
             app.state.resources = pools
+            redis_available = await run_in_threadpool(pools.check_redis)
             lock_factory = getattr(pools.redis, "lock", None)
-            if callable(lock_factory):
+            if redis_available and callable(lock_factory):
                 startup_lock = lock_factory("taskgrid:startup-lock", timeout=60, blocking_timeout=30)
                 acquired = await run_in_threadpool(startup_lock.acquire)
                 if not acquired:
@@ -90,7 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await run_in_threadpool(pools.check_mongodb)
             sampler = asyncio.create_task(_sample_metrics(pools, settings))
             heartbeat = asyncio.create_task(_instance_heartbeat(pools, instance_id))
-            if await run_in_threadpool(pools.check_redis):
+            if redis_available:
                 relay = asyncio.create_task(_event_relay(pools))
                 notification_worker = asyncio.create_task(_notification_worker(pools, settings))
             yield
@@ -107,10 +108,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if notification_worker is not None:
                 notification_worker.cancel()
                 await asyncio.gather(notification_worker, return_exceptions=True)
-            try:
-                pools.redis.delete(f"taskgrid:backend-instance:{instance_id}")
-            except RedisError:
-                pass
+            delete = getattr(pools.redis, "delete", None)
+            if callable(delete):
+                try:
+                    delete(f"taskgrid:backend-instance:{instance_id}")
+                except RedisError:
+                    pass
             await run_in_threadpool(pools.close)
             app.state.resources = None
 
