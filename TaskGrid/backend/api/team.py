@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -12,7 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 
+from ..constants import TaskType
 from ..dependencies import DatabaseDependency, SettingsDependency
+from ..models.task import TaskSubmission
+from ..services.task_service import TaskServiceDependency
 from ..utils.datetime_utils import utc_now
 
 router = APIRouter(prefix="/api/team", tags=["team"])
@@ -305,12 +308,20 @@ class TaskInput(Progress):
     estimated_hours: Hours | None = None
     dependencies: list[str] = Field(default_factory=list, max_length=30)
     required_skill: Name | None = None
+    task_kind: Literal["human", "compute", "hybrid"] = "human"
+    compute_task_id: str | None = None
+    compute_task_type: str | None = None
+    compute_payload: dict = Field(default_factory=dict)
+    version: int = Field(default=1, ge=1)
 
 
 class Task(TaskInput):
     id: str
     project_id: str
     blocked: bool
+    created_by: str = ""
+    execution_state: Literal["idle", "queued", "assigned", "running", "retrying", "completed", "failed", "cancelled"] = "idle"
+    last_recovery_reason: str | None = None
 
 
 class Activity(BaseModel):
@@ -356,6 +367,13 @@ def validate_task(row, task):
 
 
 def write_task(db, row, task, previous, actor):
+    expected = int(task.get("version", 1))
+    current = int(previous.get("version", 1)) if previous else 1
+    if previous and expected != current:
+        raise HTTPException(409, "Task changed since you opened it. Reload the latest version before saving.")
+    task["version"] = current + 1 if previous else 1
+    task.setdefault("created_by", actor.id)
+    task.setdefault("execution_state", "idle")
     validate_task(row, task)
     changes = {
         key: {"from": previous.get(key), "to": task[key]}
@@ -394,6 +412,71 @@ def update_task(
     return write_task(
         db, row, {**body.model_dump(), "id": task_id}, find_task(row, task_id), actor
     )
+
+
+class ComputeRunInput(BaseModel):
+    task_type: TaskType
+    payload: dict
+    priority: int = Field(default=3, ge=1, le=5)
+
+
+@router.post(PROJECT + "/tasks/{task_id}/run")
+def run_compute_task(
+    project_id: str,
+    task_id: str,
+    body: ComputeRunInput,
+    actor: Actor,
+    db: DatabaseDependency,
+    compute: TaskServiceDependency,
+) -> Task:
+    row = project(db, project_id, actor)
+    item = find_task(row, task_id)
+    if item.get("compute_task_id"):
+        raise HTTPException(409, "This task already has a compute run")
+    if item.get("task_kind") not in ("compute", "hybrid"):
+        raise HTTPException(409, "Only compute or hybrid tasks can run on workers")
+    created, _ = compute.submit(
+        [TaskSubmission(task_type=body.task_type, payload=body.payload, priority=body.priority)],
+        batch=False, idempotency_key=f"team:{project_id}:{task_id}",
+    )
+    item["compute_task_id"] = str(created[0].task_id)
+    item["compute_task_type"] = body.task_type.value
+    item["compute_payload"] = created[0].payload
+    item["execution_state"] = created[0].status.value
+    return write_task(db, row, item, item, actor)
+
+
+@router.get(PROJECT + "/tasks/{task_id}/execution")
+def task_execution(project_id: str, task_id: str, actor: Actor, db: DatabaseDependency, compute: TaskServiceDependency) -> dict:
+    row = project(db, project_id, actor)
+    item = find_task(row, task_id)
+    if not item.get("compute_task_id"):
+        raise HTTPException(404, "This task has no compute execution")
+    job = compute.get(UUID(item["compute_task_id"]))
+    return {"task": task_view(row, item), "job": job}
+
+
+@router.post(PROJECT + "/tasks/{task_id}/retry")
+def retry_compute_task(project_id: str, task_id: str, actor: Actor, db: DatabaseDependency, compute: TaskServiceDependency) -> Task:
+    row = project(db, project_id, actor)
+    item = find_task(row, task_id)
+    if not item.get("compute_task_id"):
+        raise HTTPException(404, "This task has no compute execution")
+    job, _ = compute.retry(UUID(item["compute_task_id"]))
+    item["compute_task_id"] = str(job.task_id)
+    item["execution_state"] = job.status.value
+    return write_task(db, row, item, item, actor)
+
+
+@router.post(PROJECT + "/tasks/{task_id}/cancel")
+def cancel_compute_task(project_id: str, task_id: str, actor: Actor, db: DatabaseDependency, compute: TaskServiceDependency) -> Task:
+    row = project(db, project_id, actor)
+    item = find_task(row, task_id)
+    if not item.get("compute_task_id"):
+        raise HTTPException(404, "This task has no compute execution")
+    job = compute.cancel(UUID(item["compute_task_id"]))
+    item["execution_state"] = job.status.value
+    return write_task(db, row, item, item, actor)
 
 
 @router.put(PROJECT + "/tasks/{task_id}/progress")
