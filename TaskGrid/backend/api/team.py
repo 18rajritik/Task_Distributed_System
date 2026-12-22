@@ -893,14 +893,19 @@ def board(
 
 @router.get("/my-work")
 def my_work(actor: Actor, db: DatabaseDependency) -> list[Task]:
+    identities = {actor.id}
+    if actor.member_id:
+        identities.add(actor.member_id)
     return sorted(
         [
             task_view(row, task)
             for row in db.team_projects.find(
-                {"members.user_id": actor.id, "tasks.assignee": actor.id}
+                {"members": {"$elemMatch": {"$or": [
+                    {"user_id": actor.id}, {"member_id": actor.member_id}
+                ]}}, "tasks.assignee": {"$in": list(identities)}}
             )
             for task in row["tasks"]
-            if task["assignee"] == actor.id
+            if task.get("assignee") in identities
         ],
         key=lambda task: task.due_at,
     )
