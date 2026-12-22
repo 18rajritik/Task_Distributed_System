@@ -49,7 +49,7 @@ function NotificationCenter({ items, close, markRead, markUnread, readAll }: { i
 
 function SystemHealth({ token }: { token: string }) {
   const [health, setHealth] = useState<any>(); const [error, setError] = useState('')
-  const load = useCallback(async () => { try { setHealth(await teamRequest('/system-health', token)); setError('') } catch (e) { setError(displayError(e)) } }, [token])
+  const load = useCallback(async () => { try { setHealth(await teamRequest('/system-health', token)); setError('') } catch (e) { setError(e instanceof TeamError && e.status === 403 ? 'System Health is restricted to configured administrators. Ask an administrator to add your email to HEALTH_ADMIN_EMAILS.' : displayError(e)) } }, [token])
   useEffect(() => { void load(); const timer = window.setInterval(() => void load(), 5000); return () => window.clearInterval(timer) }, [load])
   if (error) return <section className="team-surface team-error" role="alert">{error}</section>
   if (!health) return <section className="team-surface team-muted">Loading system health…</section>
@@ -287,7 +287,6 @@ function Workspace({ session, signOut }: { session: Session; signOut: (expired?:
       <nav aria-label="Team workspace">
         {screens.map(([label, Icon]) => <button key={label} aria-current={screen === label ? 'page' : undefined} onClick={() => navigate(label)}><Icon size={17} />{label}</button>)}
       </nav>
-      <div className="team-sidebar-foot"><a href="?workspace=compute">Compute console</a></div>
     </aside>
     {navOpen && <button className="scrim" aria-label="Close menu" onClick={() => setNavOpen(false)} />}
     <div className="main-area">
