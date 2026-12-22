@@ -601,9 +601,12 @@ function Deadlines({ data, open }: { data: Data; open: (id: string) => void }) {
   const [projectId, setProjectId] = useState('')
   const [assignee, setAssignee] = useState('')
   const [status, setStatus] = useState('')
-  const members = [...new Map(data.projects.filter(p => !projectId || p.id === projectId).flatMap(p => p.members.map(m => [m.user_id, m] as const))).values()]
+  const members = [...new Map(data.projects.filter(p => !projectId || p.id === projectId).flatMap(p => p.members.map(m => [m.member_id ?? m.user_id, m] as const))).values()]
   const dates = new Map<string, Task[]>()
-  const visible = data.tasks.filter(t => (!projectId || t.project_id === projectId) && (!assignee || (assignee === ':none' ? !t.assignee : t.assignee === assignee)) && (!status || t.status === status))
+  const visible = data.tasks.filter(t => {
+    const member = data.projects.flatMap(p => p.members).find(m => m.user_id === t.assignee || m.member_id === t.assignee)
+    return (!projectId || t.project_id === projectId) && (!assignee || (assignee === ':none' ? !t.assignee : member?.member_id === assignee || member?.user_id === assignee)) && (!status || t.status === status)
+  })
   for (const task of visible) {
     const timezone = data.projects.find(p => p.id === task.project_id)?.timezone
     const day = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: timezone }).format(new Date(task.due_at))
@@ -612,7 +615,7 @@ function Deadlines({ data, open }: { data: Data; open: (id: string) => void }) {
   return <section className="team-surface"><h2>Upcoming and past deadlines</h2>
     <div className="team-inline">
       <label>Project<select value={projectId} onChange={e => { setProjectId(e.target.value); setAssignee('') }}><option value="">All projects</option>{data.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-      <label>Assignee<select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">Everyone</option><option value=":none">Unassigned</option>{members.map(m => <option key={m.user_id} value={m.user_id}>{m.name}</option>)}</select></label>
+      <label>Assignee<select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">Everyone</option><option value=":none">Unassigned</option>{members.map(m => <option key={m.member_id ?? m.user_id} value={m.member_id ?? m.user_id}>{m.name}</option>)}</select></label>
       <label>Status<select value={status} onChange={e => setStatus(e.target.value)}><option value="">Any status</option>{statuses.map(s => <option key={s}>{s}</option>)}</select></label>
     </div>
     {!dates.size && <p className="team-empty">No deadlines match these filters.</p>}

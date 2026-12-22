@@ -1,7 +1,7 @@
 """Collaboration API backed by MongoDB."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
 from typing import Annotated, Literal
@@ -655,6 +655,17 @@ def task_view(row, item):
     )
 
 
+def task_due_at(item: dict) -> datetime:
+    """Normalize legacy ISO strings and MongoDB datetimes for comparisons."""
+
+    value = item.get("due_at")
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    if not isinstance(value, datetime):
+        raise HTTPException(422, "Task has an invalid due date")
+    return value.replace(tzinfo=value.tzinfo or UTC)
+
+
 def find_task(row, task_id):
     for task in row["tasks"]:
         if task["id"] == task_id:
@@ -883,24 +894,29 @@ def board(
     row = project(db, project_id, actor)
     return [
         task_view(row, task)
-        for task in sorted(row["tasks"], key=lambda t: t["due_at"])
+        for task in sorted(row["tasks"], key=task_due_at)
         if (status is None or task["status"] == status)
         and (assignee is None or task["assignee"] == assignee)
-        and (due_before is None or task["due_at"] < due_before)
-        and (due_after is None or task["due_at"] >= due_after)
+        and (due_before is None or task_due_at(task) < due_before)
+        and (due_after is None or task_due_at(task) >= due_after)
     ]
 
 
 @router.get("/my-work")
 def my_work(actor: Actor, db: DatabaseDependency) -> list[Task]:
+    identities = {actor.id}
+    if actor.member_id:
+        identities.add(actor.member_id)
     return sorted(
         [
             task_view(row, task)
             for row in db.team_projects.find(
-                {"members.user_id": actor.id, "tasks.assignee": actor.id}
+                {"members": {"$elemMatch": {"$or": [
+                    {"user_id": actor.id}, {"member_id": actor.member_id}
+                ]}}, "tasks.assignee": {"$in": list(identities)}}
             )
             for task in row["tasks"]
-            if task["assignee"] == actor.id
+            if task.get("assignee") in identities
         ],
         key=lambda task: task.due_at,
     )
